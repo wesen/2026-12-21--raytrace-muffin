@@ -8,12 +8,14 @@ import { hash } from '../lang/program.ts';
 import { PER_CELL, SURFACE } from './liquid.ts';
 import { Compiled } from './compiled.ts';
 import { Hand } from './hand.ts';
+import { describe, strongest, viscosities } from './physics.ts';
+import type { Physics } from './physics.ts';
 import { rng } from '../api/random.ts';
 
 export const FPS = 24;
 export interface Plan {
   key: string; dim: [number, number, number]; lo: number[]; hi: number[]; h: number; dt: number; perFrame: number; frames: number;
-  particles: Float32Array; n: number; mu: number; rho: number; c: number; vmax: number; problems: Problem[];
+  particles: Float32Array; n: number; mu: number; rho: number; c: number; vmax: number; problems: Problem[]; physics: Physics; viscosity: number | Function;
 }
 /** How many cells a pressure wave may cross in a step. Every check holds up to 1.1, except the speed of a film, which moves
  *  slowly with it: over several positions of the wall between grid points, 0.5 is on average as right as 0.3 or better, and
@@ -21,12 +23,15 @@ export interface Plan {
 export const TUNE = { courant: 0.5 };
 const G = 9.81, MAX_PARTICLES = 600_000, MAX_CELLS = 6_000_000;
 
-export function plan(d: SceneData, a: Assembled): Plan | null {
+/** `physics` is taken from the liquid if it has a field of that name */
+export function plan(d: SceneData, a: Assembled, given?: Physics): Plan | null {
   if (!d.liquids.length) return null;
   const { liquid: L, name } = d.liquids[0], f = L.matter.flowing!, problems: Problem[] = [];
   const seconds = d.seconds || 3, frames = Math.max(1, Math.round(seconds * FPS));
   let h = L.cell;
-  const mu = L._viscosity(), rho = f.density, T = Array.from({ length: 33 }, (_, i) => (i / 32) * seconds);
+  const physics = given ?? ('physics' in L ? (L as { physics?: Physics }).physics : undefined) ?? {}, heat = physics.heat, varies = heat && typeof f.viscosity === 'function';
+  // the thickest it can get decides the time step
+  const mu = varies ? viscosities(f.viscosity as Function, [Math.min(heat.start, heat.air, heat.solid), Math.max(heat.start, heat.air, heat.solid)])[1] : L._viscosity(), rho = f.density, T = Array.from({ length: 33 }, (_, i) => (i / 32) * seconds);
   // ---- where: around the solids that are not furniture, up to the nozzle
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   const add = (p: number[], r = 0) => p.forEach((x, i) => { lo[i] = Math.min(lo[i], x - r); hi[i] = Math.max(hi[i], x + r); });
@@ -40,8 +45,8 @@ export function plan(d: SceneData, a: Assembled): Plan | null {
   const org = lo.map(x => x - 4 * h);
   // ---- how fast: a stiff but not rigid liquid. Pressure waves must cross less than a cell each step
   const drop = hi[1] - lo[1], v0 = Math.max(0, ...L.jets.flatMap(j => T.map(t => j._at(t).v)), ...L.fills.map(q => Math.hypot(...q.v)));
-  const vmax = Math.sqrt(v0 * v0 + 2 * G * drop), c = Math.min(25, Math.max(5, 7 * vmax));
-  const dt0 = Math.min((TUNE.courant * h) / (c + vmax), mu > 0 ? (0.1 * h * h * rho) / mu : 1), perFrame = Math.ceil(1 / FPS / dt0), dt = 1 / FPS / perFrame;
+  const fall = Math.sqrt(v0 * v0 + 2 * G * drop), push0 = physics.force ? strongest(physics.force, lo, hi, fall) : 0, vmax = Math.sqrt(fall * fall + 2 * push0 * Math.hypot(...hi.map((x, i) => x - lo[i]))), c = Math.min(25, Math.max(5, 7 * vmax));
+  const dt0 = Math.min((TUNE.courant * h) / (c + vmax), mu > 0 ? (0.1 * h * h * rho) / mu : 1, physics.tension ? 0.5 * Math.sqrt((rho * h ** 3) / (2 * Math.PI * physics.tension)) : 1), perFrame = Math.ceil(1 / FPS / dt0), dt = 1 / FPS / perFrame;
   // ---- the particles, each with the step it is born on
   const out: number[] = [], vol = h ** 3 / PER_CELL, r = rng(4242), total = seconds;
   const push = (p: number[], birth: number, v: number[]) => { out.push((p[0] - org[0]) / h, (p[1] - org[1]) / h, (p[2] - org[2]) / h, birth, v[0], v[1], v[2], 0, ...new Array(12).fill(0)); };
@@ -66,8 +71,8 @@ export function plan(d: SceneData, a: Assembled): Plan | null {
   if (!n) problems.push({ code: 'dry', severity: 'warning', message: `${name} never pours: give it pour(…) or fill(…)` });
   if (n >= MAX_PARTICLES) problems.push({ code: 'many-particles', severity: 'warning', message: `${name}: stopped pouring at ${MAX_PARTICLES} particles` });
   const particles = out.length ? new Float32Array(out) : new Float32Array(20);
-  const key = hash([dim, org, h, dt, mu, rho, c, frames, n].join() + '|' + a.obstacles.map(s => `${s._compiled().sdf.program.id}:${Array.from(s._compiled().sdf.data).join()}:${s.pos.join()}:${s.rot.join()}`).join('|') + '|' + sum(particles));
-  return { key, dim: dim as any, lo: org, hi: org.map((x, i) => x + dim[i] * h), h, dt, perFrame, frames, particles, n, mu, rho, c, vmax, problems };
+  const key = hash([dim, org, h, dt, mu, rho, c, frames, n].join() + '|' + a.obstacles.map(s => `${s._compiled().sdf.program.id}:${Array.from(s._compiled().sdf.data).join()}:${s.pos.join()}:${s.rot.join()}`).join('|') + '|' + sum(particles) + '|' + describe(physics, f.viscosity));
+  return { key, dim: dim as any, lo: org, hi: org.map((x, i) => x + dim[i] * h), h, dt, perFrame, frames, particles, n, mu, rho, c, vmax, problems, physics, viscosity: f.viscosity };
 }
 const mm = (x: number) => `${+(x * 1000).toPrecision(3)} mm`;
 const sum = (f: Float32Array) => { let a = 0; const u = new Uint32Array(f.buffer); for (let i = 0; i < u.length; i++) a = (Math.imul(a, 31) + u[i]) | 0; return a; };

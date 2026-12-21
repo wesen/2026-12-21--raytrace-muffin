@@ -23,6 +23,7 @@ export class Hand implements Solver {
   plan: Plan; dev: GPUDevice; done = 0; pipes: Record<string, GPUComputePipeline>; b: Record<string, GPUBuffer> = {}; groups: Record<string, GPUBindGroup> = {};
   private constructor(dev: GPUDevice, p: Plan, pipes: Record<string, GPUComputePipeline>) { this.dev = dev; this.plan = p; this.pipes = pipes; }
   static async create(dev: GPUDevice, p: Plan, a: Assembled, pipe: MakePipe): Promise<Hand> {
+    if (p.physics.force || p.physics.tension || p.physics.heat) throw new Error('the hand-written solver knows only gravity, pressure and a constant viscosity');
     const names = [...Object.entries(SIM), ['pack', PACK], ['obstacles', OBSTACLES(a.field)]] as [string, string][], made = await Promise.all(names.map(([n, c]) => pipe(c, n)));
     const r = new Hand(dev, p, Object.fromEntries(names.map(([n], i) => [n, made[i]]))); r.setup(a); return r;
   }

@@ -24,7 +24,7 @@ export const step = (s, { h, dt, g, nu, c2, tension, forget, limit, full, dim, l
   const mass = scatter({}, ({ w }) => w, "mass");
   const seen = gather({ mass, wall }, ({ mass, wall, w }) => w * (mass + wall), "seen");
   const J = each({ seen, own: s.own }, ({ seen, own }) => max(seen / full, 1 + own), "J");
-  const thick = s.T ? each({ T: s.T }, ({ T }) => viscosity(T) / rho, "thick") : each({ own: s.own }, () => nu, "thick");
+  const thick = s.T ? each({ T: s.T }, ({ T }) => viscosity(heat.start + T) / rho, "thick") : each({ own: s.own }, () => nu, "thick");
   const moving = scatter({ v: s.v, C: s.C }, ({ v, C, w, d }) => w * (v + C * d), "moving");
   const pushed = scatter({ C: s.C, J, thick }, ({ C, J, thick, w, d }) => {
     const stress = (C + transpose(C)) * thick - diagonal(max(c2 * (J - 1), -tension));
@@ -32,10 +32,11 @@ export const step = (s, { h, dt, g, nu, c2, tension, forget, limit, full, dim, l
   }, "pushed");
   let flow = plus(moving, pushed, "flow");
   if (skin) {
-    // Surface tension as a stress along the surface. lean points into the liquid, and is large only near the surface
+    // Surface tension as a stress along the surface. lean points into the liquid, and is large only near the surface. The
+    // blurred edge is centred on the true one, so half of it lies outside, where no particle carries stress: hence the 2
     const lean = gather({ mass, wall }, ({ mass, wall, w, d }) => d * (w * (mass + wall) * 4 / (h * h * full)), "lean");
     const held = scatter({ lean, J }, ({ lean, J, w, d }) => {
-      const n = max(length(lean), 1e-6), u = lean / n, stress = (diagonal(1) - outer(u, u)) * (n * skin);
+      const n = max(length(lean), 1e-6), u = lean / n, stress = (diagonal(1) - outer(u, u)) * (2 * n * skin);
       return stress * d * (-4 * w * dt / (h * h * max(J, 0.6)));
     }, "held");
     flow = plus(flow, held, "flow");
@@ -65,12 +66,16 @@ export const step = (s, { h, dt, g, nu, c2, tension, forget, limit, full, dim, l
   const x = each({ x: s.x, v }, ({ x, v }) => clamp(x + v * (dt / h), 3, dim - 3), "x");
   if (!s.T) return { x, v, C, own };
 
-  // ---- heat: lost where a particle's kernel reaches into air, exchanged where it reaches into a solid
-  const filled = cells({ mass, wall }, ({ mass, wall }) => min((mass + wall) / full, 1), "filled");
+  // ---- heat: lost where a particle's kernel reaches into air, exchanged where it reaches into a solid. T counts from the
+  // temperature at the start: a step changes it by some 1e-5 K, which a 32-bit float near 340 could not hold
+  const filled = cells({ mass, wall }, ({ mass, wall }) => (mass + wall) / full, "filled");   // not clipped at 1: in the bulk, more here makes up for less there
   const covered = gather({ filled }, ({ filled, w }) => w * filled, "covered");
   const touching = gather({ wall }, ({ wall, w }) => w * (wall / full), "touching");
   const T = each({ T: s.T, covered, touching }, ({ T, covered, touching }) =>
-    mix(mix(T, heat.air, clamp(heat.airRate * dt * (1 - covered), 0, 1)), heat.solid, clamp(heat.solidRate * dt * touching, 0, 1)), "T");
+{
+    const t = T + (heat.air - T) * clamp(heat.airRate * dt * (0.99 - covered), 0, 1);   // a hundredth is noise: the inside must not cool
+    return t + (heat.solid - t) * clamp(heat.solidRate * dt * touching, 0, 1);
+  }, "T");
   return { x, v, C, own, T };
 };
 `;
@@ -80,7 +85,7 @@ export interface MpmGiven {
   /** m/s² at a point in the scene, for liquid moving at v: (p, v) => [x, y, z] */ force?: Function;
   /** surface tension over density, m³/s²; 0 or nothing: none */ skin?: number;
   /** with heat, viscosity is a function of temperature, in Pa·s. Rates are per second for a kernel wholly in air or solid */
-  viscosity?: Function; heat?: { air: number; solid: number; airRate: number; solidRate: number; range: [number, number] };
+  viscosity?: Function; /** air, solid and range count from `start` */ heat?: { start: number; air: number; solid: number; airRate: number; solidRate: number; range: [number, number] };
 }
 /** a particle's fields, and the range each one keeps to */
 export function mpmState(q: MpmGiven): StateSpec {

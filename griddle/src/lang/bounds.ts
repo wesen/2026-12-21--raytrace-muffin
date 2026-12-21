@@ -30,7 +30,13 @@ export function bounds(roots: V[], env: BoundEnv, note?: (code: string, v: V) =>
     const mono = (f: (q: number) => number, lip: number) => pt(i => [f(x.lo[i]), f(x.hi[i])], lip);
     const Mx = () => Math.max(...mag(x)), My = () => Math.max(...mag(y));
     switch (v.kind) {
-      case 'add': return pt(i => [x.lo[i] + y.lo[i], x.hi[i] + y.hi[i]], L[0] + L[1]);
+      case 'add': {
+        // x + (y - x) t with t in 0 .. 1 lies between x and y, though x appears twice
+        for (const [p, q] of [[args[0], args[1]], [args[1], args[0]]]) if (q.kind === 'mul') for (const [s, t] of [[0, 1], [1, 0]].map(ix => ix.map(j => (q as any).arg(j) as V))) if (s.kind === 'sub' && (s as any).arg(1) === p) {
+          const u = of(t), from = of(p), to = of((s as any).arg(0)); if (u.lo.every(l => l >= 0) && u.hi.every(h => h <= 1)) return pt(i => [Math.min(from.lo[i], to.lo[i]), Math.max(from.hi[i], to.hi[i])], L[0] + L[1]);
+        }
+        return pt(i => [x.lo[i] + y.lo[i], x.hi[i] + y.hi[i]], L[0] + L[1]);
+      }
       case 'sub': return pt(i => [x.lo[i] - y.hi[i], x.hi[i] - y.lo[i]], L[0] + L[1]);
       case 'neg': return pt(i => [-x.hi[i], -x.lo[i]], L[0]);
       case 'mul': {
