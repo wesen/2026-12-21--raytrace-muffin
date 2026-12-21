@@ -48,7 +48,7 @@ export function wgslBody(roots: V[], slotAt: number[], inputs: Record<string, st
 /** a JavaScript function (x, y, z, slots, extra) → the root's value: vectors are split into numbers, nothing allocates */
 export function jsFunction(root: V, slotAt: number[]): (x: number, y: number, z: number, S: ArrayLike<number>) => number {
   const lines: string[] = [], names = new Map<V, string[]>(), lattice = new Map<string, string>();
-  let k = 0;
+  let k = 0, sloped = false; { const seen = new Set<V>(), go = (v: V): void => { if (seen.has(v)) return; seen.add(v); if (v.kind === 'noiseg') sloped = true; ((v as any).args ?? []).forEach(go); }; go(root); }
   const walk = (p: string) => { let n = lattice.get(p); if (!n) { n = tmp(`H.noised(${p})`); lattice.set(p, n); } return n; };
   const look = (a: string[][]) => { const p = `H.chart3(${a.map(q => q[0]).join(', ')})`; let n = lattice.get(p); if (!n) { n = tmp(p); lattice.set(p, n); } return n; };
   const tmp = (e: string) => { const n = `t${k++}`; lines.push(`const ${n} = ${e};`); return n; };
@@ -69,7 +69,7 @@ export function jsFunction(root: V, slotAt: number[]): (x: number, y: number, z:
       case 'cross': return [[1, 2], [2, 0], [0, 1]].map(([i, j]) => tmp(`${a[0][i]} * ${a[1][j]} - ${a[0][j]} * ${a[1][i]}`));
       case 'length': return [tmp(`Math.sqrt(${a[0].map(q => `${q} * ${q}`).join(' + ')})`)];
       case 'chart': return [tmp(`${look(a)}[0]`)]; case 'chartg': { const t = look(a); return [`${t}[1]`, `${t}[2]`]; }
-      case 'noise': return [tmp(`${walk(a[0].join(', '))}[0]`)];
+      case 'noise': return [sloped ? tmp(`${walk(a[0].join(', '))}[0]`) : tmp(`H.noise1(${a[0].join(', ')})`)];
       case 'noiseg': { const t = walk(a[0].join(', ')); return [1, 2, 3].map(i => `${t}[${i}]`); }
       case 'noisehv': { const t = tmp(`H.noisehv(${a[0].join(', ')}, [${a[1].join(', ')}])`); return [0, 1, 2].map(i => `${t}[${i}]`); }
       case 'cell': { const t = tmp(`H.cell(${a[0].join(', ')})`); return [0, 1, 2].map(i => `${t}[${i}]`); }

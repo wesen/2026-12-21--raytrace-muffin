@@ -62,24 +62,56 @@ export function pcg3(x: number, y: number, z: number): [number, number, number] 
   a = (a + Math.imul(b, c)) >>> 0; b = (b + Math.imul(c, a)) >>> 0; c = (c + Math.imul(a, b)) >>> 0;
   return [a, b, c];
 }
+// The next two are one sum over the corners of a cell, written out: charts, settle() and every distance asked for on the CPU
+// spend most of their time here, and loops over little arrays took ten times as long. pcg3 is written out as well
 /** value and gradient of the noise at (x, y, z): [n, dx, dy, dz] */
 export function noised(x: number, y: number, z: number): [number, number, number, number] {
-  const i = [Math.floor(x), Math.floor(y), Math.floor(z)], f = [x - i[0], y - i[1], z - i[2]];
-  const u = f.map(t => t * t * t * (t * (t * 6 - 15) + 10)), du = f.map(t => 30 * t * t * (t * (t - 2) + 1));
-  let n = 0, dx = 0, dy = 0, dz = 0;
-  for (let k = 0; k < 8; k++) {
-    const o = [k & 1, (k >> 1) & 1, k >> 2];
-    const h = pcg3(i[0] + o[0], i[1] + o[1], i[2] + o[2]);
-    const g = h.map(v => (v >>> 16) / 32767.5 - 1);
-    const w = [0, 1, 2].map(a => (o[a] ? u[a] : 1 - u[a])), dw = [0, 1, 2].map(a => (o[a] ? du[a] : -du[a]));
-    const v = g[0] * (f[0] - o[0]) + g[1] * (f[1] - o[1]) + g[2] * (f[2] - o[2]);
-    const W = w[0] * w[1] * w[2];
-    n += W * v;
-    dx += W * g[0] + dw[0] * w[1] * w[2] * v;
-    dy += W * g[1] + w[0] * dw[1] * w[2] * v;
-    dz += W * g[2] + w[0] * w[1] * dw[2] * v;
-  }
+  const X = Math.floor(x), Y = Math.floor(y), Z = Math.floor(z), fx = x - X, fy = y - Y, fz = z - Z;
+  const ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10), uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10), uz = fz * fz * fz * (fz * (fz * 6 - 15) + 10), vx = 1 - ux, vy = 1 - uy, vz = 1 - uz;
+  const dux = 30 * fx * fx * (fx * (fx - 2) + 1), duy = 30 * fy * fy * (fy * (fy - 2) + 1), duz = 30 * fz * fz * (fz * (fz - 2) + 1);
+  const i0 = (Math.imul(X, 1664525) + 1013904223) | 0, i1 = (Math.imul(X + 1, 1664525) + 1013904223) | 0, j0 = (Math.imul(Y, 1664525) + 1013904223) | 0, j1 = (Math.imul(Y + 1, 1664525) + 1013904223) | 0, k0 = (Math.imul(Z, 1664525) + 1013904223) | 0, k1 = (Math.imul(Z + 1, 1664525) + 1013904223) | 0;
+  let n = 0, dx = 0, dy = 0, dz = 0, a = 0, b = 0, c = 0, gx = 0, gy = 0, gz = 0, v = 0, W = 0;
+  a = i0; b = j0; c = k0; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0; a ^= a >>> 16; b ^= b >>> 16; c ^= c >>> 16; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0;
+  gx = (a >>> 16) / 32767.5 - 1; gy = (b >>> 16) / 32767.5 - 1; gz = (c >>> 16) / 32767.5 - 1; v = gx * (fx - 0) + gy * (fy - 0) + gz * (fz - 0); W = vx * vy * vz; n += W * v; dx += W * gx + -dux * vy * vz * v; dy += W * gy + vx * -duy * vz * v; dz += W * gz + vx * vy * -duz * v;
+  a = i1; b = j0; c = k0; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0; a ^= a >>> 16; b ^= b >>> 16; c ^= c >>> 16; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0;
+  gx = (a >>> 16) / 32767.5 - 1; gy = (b >>> 16) / 32767.5 - 1; gz = (c >>> 16) / 32767.5 - 1; v = gx * (fx - 1) + gy * (fy - 0) + gz * (fz - 0); W = ux * vy * vz; n += W * v; dx += W * gx + dux * vy * vz * v; dy += W * gy + ux * -duy * vz * v; dz += W * gz + ux * vy * -duz * v;
+  a = i0; b = j1; c = k0; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0; a ^= a >>> 16; b ^= b >>> 16; c ^= c >>> 16; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0;
+  gx = (a >>> 16) / 32767.5 - 1; gy = (b >>> 16) / 32767.5 - 1; gz = (c >>> 16) / 32767.5 - 1; v = gx * (fx - 0) + gy * (fy - 1) + gz * (fz - 0); W = vx * uy * vz; n += W * v; dx += W * gx + -dux * uy * vz * v; dy += W * gy + vx * duy * vz * v; dz += W * gz + vx * uy * -duz * v;
+  a = i1; b = j1; c = k0; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0; a ^= a >>> 16; b ^= b >>> 16; c ^= c >>> 16; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0;
+  gx = (a >>> 16) / 32767.5 - 1; gy = (b >>> 16) / 32767.5 - 1; gz = (c >>> 16) / 32767.5 - 1; v = gx * (fx - 1) + gy * (fy - 1) + gz * (fz - 0); W = ux * uy * vz; n += W * v; dx += W * gx + dux * uy * vz * v; dy += W * gy + ux * duy * vz * v; dz += W * gz + ux * uy * -duz * v;
+  a = i0; b = j0; c = k1; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0; a ^= a >>> 16; b ^= b >>> 16; c ^= c >>> 16; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0;
+  gx = (a >>> 16) / 32767.5 - 1; gy = (b >>> 16) / 32767.5 - 1; gz = (c >>> 16) / 32767.5 - 1; v = gx * (fx - 0) + gy * (fy - 0) + gz * (fz - 1); W = vx * vy * uz; n += W * v; dx += W * gx + -dux * vy * uz * v; dy += W * gy + vx * -duy * uz * v; dz += W * gz + vx * vy * duz * v;
+  a = i1; b = j0; c = k1; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0; a ^= a >>> 16; b ^= b >>> 16; c ^= c >>> 16; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0;
+  gx = (a >>> 16) / 32767.5 - 1; gy = (b >>> 16) / 32767.5 - 1; gz = (c >>> 16) / 32767.5 - 1; v = gx * (fx - 1) + gy * (fy - 0) + gz * (fz - 1); W = ux * vy * uz; n += W * v; dx += W * gx + dux * vy * uz * v; dy += W * gy + ux * -duy * uz * v; dz += W * gz + ux * vy * duz * v;
+  a = i0; b = j1; c = k1; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0; a ^= a >>> 16; b ^= b >>> 16; c ^= c >>> 16; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0;
+  gx = (a >>> 16) / 32767.5 - 1; gy = (b >>> 16) / 32767.5 - 1; gz = (c >>> 16) / 32767.5 - 1; v = gx * (fx - 0) + gy * (fy - 1) + gz * (fz - 1); W = vx * uy * uz; n += W * v; dx += W * gx + -dux * uy * uz * v; dy += W * gy + vx * duy * uz * v; dz += W * gz + vx * uy * duz * v;
+  a = i1; b = j1; c = k1; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0; a ^= a >>> 16; b ^= b >>> 16; c ^= c >>> 16; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0;
+  gx = (a >>> 16) / 32767.5 - 1; gy = (b >>> 16) / 32767.5 - 1; gz = (c >>> 16) / 32767.5 - 1; v = gx * (fx - 1) + gy * (fy - 1) + gz * (fz - 1); W = ux * uy * uz; n += W * v; dx += W * gx + dux * uy * uz * v; dy += W * gy + ux * duy * uz * v; dz += W * gz + ux * uy * duz * v;
   return [n, dx, dy, dz];
+}
+/** its value alone */
+export function noise1(x: number, y: number, z: number): number {
+  const X = Math.floor(x), Y = Math.floor(y), Z = Math.floor(z), fx = x - X, fy = y - Y, fz = z - Z;
+  const ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10), uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10), uz = fz * fz * fz * (fz * (fz * 6 - 15) + 10), vx = 1 - ux, vy = 1 - uy, vz = 1 - uz;
+  const i0 = (Math.imul(X, 1664525) + 1013904223) | 0, i1 = (Math.imul(X + 1, 1664525) + 1013904223) | 0, j0 = (Math.imul(Y, 1664525) + 1013904223) | 0, j1 = (Math.imul(Y + 1, 1664525) + 1013904223) | 0, k0 = (Math.imul(Z, 1664525) + 1013904223) | 0, k1 = (Math.imul(Z + 1, 1664525) + 1013904223) | 0;
+  let n = 0, a = 0, b = 0, c = 0, gx = 0, gy = 0, gz = 0, v = 0, W = 0;
+  a = i0; b = j0; c = k0; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0; a ^= a >>> 16; b ^= b >>> 16; c ^= c >>> 16; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0;
+  gx = (a >>> 16) / 32767.5 - 1; gy = (b >>> 16) / 32767.5 - 1; gz = (c >>> 16) / 32767.5 - 1; v = gx * (fx - 0) + gy * (fy - 0) + gz * (fz - 0); W = vx * vy * vz; n += W * v;
+  a = i1; b = j0; c = k0; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0; a ^= a >>> 16; b ^= b >>> 16; c ^= c >>> 16; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0;
+  gx = (a >>> 16) / 32767.5 - 1; gy = (b >>> 16) / 32767.5 - 1; gz = (c >>> 16) / 32767.5 - 1; v = gx * (fx - 1) + gy * (fy - 0) + gz * (fz - 0); W = ux * vy * vz; n += W * v;
+  a = i0; b = j1; c = k0; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0; a ^= a >>> 16; b ^= b >>> 16; c ^= c >>> 16; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0;
+  gx = (a >>> 16) / 32767.5 - 1; gy = (b >>> 16) / 32767.5 - 1; gz = (c >>> 16) / 32767.5 - 1; v = gx * (fx - 0) + gy * (fy - 1) + gz * (fz - 0); W = vx * uy * vz; n += W * v;
+  a = i1; b = j1; c = k0; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0; a ^= a >>> 16; b ^= b >>> 16; c ^= c >>> 16; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0;
+  gx = (a >>> 16) / 32767.5 - 1; gy = (b >>> 16) / 32767.5 - 1; gz = (c >>> 16) / 32767.5 - 1; v = gx * (fx - 1) + gy * (fy - 1) + gz * (fz - 0); W = ux * uy * vz; n += W * v;
+  a = i0; b = j0; c = k1; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0; a ^= a >>> 16; b ^= b >>> 16; c ^= c >>> 16; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0;
+  gx = (a >>> 16) / 32767.5 - 1; gy = (b >>> 16) / 32767.5 - 1; gz = (c >>> 16) / 32767.5 - 1; v = gx * (fx - 0) + gy * (fy - 0) + gz * (fz - 1); W = vx * vy * uz; n += W * v;
+  a = i1; b = j0; c = k1; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0; a ^= a >>> 16; b ^= b >>> 16; c ^= c >>> 16; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0;
+  gx = (a >>> 16) / 32767.5 - 1; gy = (b >>> 16) / 32767.5 - 1; gz = (c >>> 16) / 32767.5 - 1; v = gx * (fx - 1) + gy * (fy - 0) + gz * (fz - 1); W = ux * vy * uz; n += W * v;
+  a = i0; b = j1; c = k1; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0; a ^= a >>> 16; b ^= b >>> 16; c ^= c >>> 16; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0;
+  gx = (a >>> 16) / 32767.5 - 1; gy = (b >>> 16) / 32767.5 - 1; gz = (c >>> 16) / 32767.5 - 1; v = gx * (fx - 0) + gy * (fy - 1) + gz * (fz - 1); W = vx * uy * uz; n += W * v;
+  a = i1; b = j1; c = k1; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0; a ^= a >>> 16; b ^= b >>> 16; c ^= c >>> 16; a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0;
+  gx = (a >>> 16) / 32767.5 - 1; gy = (b >>> 16) / 32767.5 - 1; gz = (c >>> 16) / 32767.5 - 1; v = gx * (fx - 1) + gy * (fy - 1) + gz * (fz - 1); W = ux * uy * uz; n += W * v;
+  return n;
 }
 /** the noise's second derivatives at (x, y, z), times the vector q */
 export function noisehv(x: number, y: number, z: number, q: number[]): [number, number, number] {
@@ -153,7 +185,7 @@ fn chart3(at: f32, x: f32, y: f32) -> vec3f {
 `;
 
 /** helpers the generated CPU code calls */
-export const H = { noised, noisehv, chart3, cell, smoothstep: LANES.smoothstep.js as (a: number, b: number, x: number) => number };
+export const H = { noised, noise1, noisehv, chart3, cell, smoothstep: LANES.smoothstep.js as (a: number, b: number, x: number) => number };
 
 export const NOISE_WGSL = /* wgsl */ `
 fn pcg3(v0: vec3u) -> vec3u {

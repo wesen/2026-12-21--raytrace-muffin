@@ -1,5 +1,6 @@
 // index.ts — everything a scene file can import from "griddle"
-import { FIELD, chart, units } from '../lang/builtins.ts';
+import { FIELD, units } from '../lang/builtins.ts';
+import { chart } from './chart.ts';
 import { runModule } from '../lang/instrument.ts';
 import { Griddled } from '../problem.ts';
 import type { Problem } from '../problem.ts';

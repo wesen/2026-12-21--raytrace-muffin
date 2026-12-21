@@ -5,6 +5,7 @@ import { load } from '../src/api/index.ts';
 import { assemble } from '../src/render/assemble.ts';
 import { cacheStats, boundsOf } from '../src/lang/program.ts';
 import { chart } from '../src/lang/builtins.ts';
+import { noise1, noised } from '../src/lang/ops.ts';
 import { nodeEngine } from '../src/node.ts';
 import { rng } from '../src/api/random.ts';
 
@@ -36,6 +37,13 @@ test('the GPU reads the same distance and slope, with several charts in one scen
     P.forEach((p, i) => { const want = js(p[0], p[1], p[2], s._compiled().sdf.data), h = 1e-5, G = [0, 1, 2].map(q => { const u = [...p], v = [...p]; u[q] += h; v[q] -= h; return (js(u[0], u[1], u[2], s._compiled().sdf.data) - js(v[0], v[1], v[2], s._compiled().sdf.data)) / (2 * h); }); worst = Math.max(worst, Math.abs(f[i * 4] - want) * 1e3); if (i % 7 === 0) G.forEach((x, q) => { if (Math.abs(f[i * 4 + 1 + q] - x) > 0.02) worst = Math.max(worst, Math.abs(f[i * 4 + 1 + q] - x)); }); });
   }
   t.diagnostic(`largest difference ${worst.toExponential(1)}`); assert.ok(worst < 0.02, String(worst));
+});
+test('a chart may be written like any kernel, is computed once, and noise has one value', () => {
+  const make = (k: number) => (load('t', `import { scene, shape, chart, noise, length, mm, cm } from "griddle";
+export default scene("t", s => { const k = ${k}, h = chart(cm(10), 41, p => mm(k) * noise(p / cm(1) + [0, k, 0]) + 0.1 * length(p.xz)); s.about(String(h.id) + " " + h(cm(1), cm(2))); s.put("a", shape.box(cm(12), cm(2), cm(12)).displace(p => h(p.x, p.z))); });`).build({}) as any).about.split(' ').map(Number);
+  const a = make(3), b = make(3), c = make(4); assert.equal(a[0], b[0], 'the same chart was computed twice'); assert.notEqual(a[0], c[0]);
+  for (const [k, v] of [[3, a[1]], [4, c[1]]]) assert.ok(Math.abs(v - (k * 1e-3 * noise1(1, k, 2) + 0.1 * Math.hypot(0.01, 0.02))) < 1e-4, String(v));
+  for (let i = 0; i < 2000; i++) { const p = [r.pm(50), r.pm(50), r.pm(50)]; assert.equal(noise1(p[0], p[1], p[2]), noised(p[0], p[1], p[2])[0]); }
 });
 test('another chart is only data', () => {
   assemble(scene(70)); cacheStats.reset(); const a = assemble(scene(70)), b = assemble(scene(40));
