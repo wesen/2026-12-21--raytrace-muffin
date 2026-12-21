@@ -138,7 +138,9 @@ fn normalAt(obj: i32, p: vec3f) -> vec3f {
   let ob = OBJ[obj]; let q = toLocal(ob, p);
   var g: vec3f;
   if ((ob.fl.x & 2u) != 0u) { g = sdfG(ob.ix.x, q, ob.ix.y); }
-  else { for (var k = 0; k < 4; k++) { let c = vec3f(select(-1.0, 1.0, k == 0 || k == 3), select(-1.0, 1.0, k == 2 || k == 3), select(-1.0, 1.0, k == 1 || k == 3)); g += c * sdfD(ob.ix.x, q + c * 1e-4, ob.ix.y); } }
+  // on a flat face the distance can be exactly 0, and max(q, 0) and min(q, 0) both have slope 0 there: ask the neighbourhood.
+  // A made-up normal is worse than a coarse one: light in glass is moved along it, and got stuck in the wall for good
+  if (!(dot(g, g) > 1e-12)) { g = vec3f(0.0); for (var k = 0; k < 4; k++) { let c = vec3f(select(-1.0, 1.0, k == 0 || k == 3), select(-1.0, 1.0, k == 2 || k == 3), select(-1.0, 1.0, k == 1 || k == 3)); g += c * sdfD(ob.ix.x, q + c * 1e-4, ob.ix.y); } }
   let l = length(g); return select(vec3f(0.0, 1.0, 0.0), dirWorld(ob, g / max(l, 1e-12)), l > 1e-12);
 }
 /** which clear thing contains p: solids before liquids, earlier before later */

@@ -37,6 +37,16 @@ for (const [what, body] of [
   t.diagnostic(`whole picture ${show(diff)} (two path-traced runs differ by ${show(noise)}); brightest twentieth ${show(focus)}`);
   for (const d of diff) assert.ok(Math.abs(d) < 0.03, `off by ${(d * 100).toFixed(1)}%`);
 });
+test('glass with flat faces in a white room vanishes too', async t => {
+  // On a flat face the distance can be exactly 0, where the slope of a box is 0 as well. With a made-up normal light stayed in the wall
+  const tank = 'shape.box(cm(16), cm(10), cm(7)).cut(shape.box(cm(15.2), cm(10), cm(6.2)).at(0, mm(4), 0))', off: [string, number][] = [];
+  for (const [what, body] of [['a box', 'shape.box(cm(8), cm(8), cm(8))'], ['a tank', tank], ['a tank from the front', `${tank}.at(0, 0, 0)`]]) {
+    const eye = what.endsWith('front') ? '0, 0, cm(45)' : 'cm(14), cm(16), cm(40)';
+    const px = await shot(`s.put("glass", ${body}.of(matter("w").clear({ ior: 1.333 }))); s.sky({ top: "#ffffff", horizon: "#ffffff", ground: "#ffffff", power: 1 }); s.look({ exposure: 1, bounces: 40, caustics: "path" }); s.camera(c => c.lens(mm(50), 16).at(${eye}).look([0, 0, 0]));`, 256);
+    const d = mean(px, (x, y) => Math.abs(x - 48) < 14 && Math.abs(y - 32) < 9)[1] - 1; t.diagnostic(`${what}: ${(d * 100).toFixed(2)}% off`); off.push([what, d]);
+  }
+  for (const [what, d] of off) assert.ok(Math.abs(d) < 0.01, `${what} is off by ${(d * 100).toFixed(1)}%`);
+});
 test.after(() => setTimeout(() => process.exit(), 50));
 test('a coat looks the same however often it is asked', async t => {
   // below a coat roughness of 0.25 a third of the first bounces go to the coat, above it a few percent do; 0.249 and 0.251 look alike

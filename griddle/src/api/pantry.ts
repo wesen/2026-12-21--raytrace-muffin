@@ -14,7 +14,7 @@ export const studio = (s, { floor = paper, key = 1, fill = 1, from = [0, cm(20),
 };
 
 // ---------------------------------------------------------------- matter
-export const syrup = matter("syrup").clear({ ior: 1.455, tint: "#f0a42a", at: mm(11) }).flow({ density: 1330, viscosity: 0.8 })
+export const syrup = matter("syrup").clear({ ior: 1.455, tint: "#f0a83a", at: mm(24) }).flow({ density: 1330, viscosity: 0.8 })
   .doc({ about: "Pancake syrup at 35 °C." });
 export const honey = matter("honey").clear({ ior: 1.49, tint: "#f2b233", at: mm(6) }).flow({ density: 1420, viscosity: 6 }).doc({ about: "Runny honey: seven times as thick as syrup." });
 export const water = matter("water").clear({ ior: 1.333, tint: "#dff3f4", at: cm(12) }).flow({ density: 1000, viscosity: 0.001 }).doc({ about: "Clean water." });
