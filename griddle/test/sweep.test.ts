@@ -60,4 +60,11 @@ test('particles that appear in the middle of a cycle are felt from their first s
   cpu.P.x.set(X); cpu.P.v.set(V); cpu.advance(STEPS); const g = await gpu(STEPS, born), dx = apart(g.fields.x, cpu.P.x);
   t.diagnostic(`differs by ${dx.toExponential(1)} cells`); assert.ok(dx < 1e-3, `positions differ by ${dx}`); assert.equal(g.lost, 0);
 });
+test('nothing moves further in a step than the bins allow for, and the limit is the same on both targets', async t => {
+  // the block starts at 1.0 m/s; the limit here is 0.67 m/s, so every particle meets it
+  const limit = 0.03, top = (limit * h) / dt, s = mpm({ ...given, limit }), cpu = new Cpu(lower(s), s.state, s.params, { dim, n, solid }); cpu.P.x.set(X); cpu.P.v.set(V); cpu.advance(STEPS);
+  const early = await gpu(5, undefined, {}, limit), g = await gpu(STEPS, undefined, {}, limit), fast = (v: ArrayLike<number>) => { let m = 0; for (let i = 0; i < n; i++) m = Math.max(m, Math.hypot(v[i * 3], v[i * 3 + 1], v[i * 3 + 2])); return m; }, dx = apart(g.fields.x, cpu.P.x), slower = apart(cpu.P.x, want.x);
+  t.diagnostic(`fastest after 5 steps ${fast(early.fields.v).toFixed(4)} m/s, limit ${top.toFixed(4)}; ${slower.toFixed(2)} cells from the run without a limit; the targets differ by ${dx.toExponential(1)} cells`);
+  assert.ok(slower > 0.5, 'the limit did something'); assert.ok(fast(early.fields.v) > 0.95 * top, 'the block runs at the limit'); for (const v of [early.fields.v, g.fields.v, cpu.P.v]) assert.ok(fast(v) < top * 1.00001); assert.ok(dx < 1e-3, `positions differ by ${dx}`); assert.equal(g.lost, 0);
+});
 test.after(() => setTimeout(() => process.exit(), 50));
