@@ -23,12 +23,14 @@ test('white things in a white room vanish', async t => {
   }
   for (const [what, d] of off) assert.ok(Math.abs(d) < 0.01, `${what} is off by ${(d * 100).toFixed(1)}%`);
 });
-for (const [what, body] of [
+const LOW = '.at(cm(35), cm(14), cm(32)).look([cm(2), cm(1), cm(1)])'; // over a varnished table, looking along it: the varnish mirrors the lamp seen through the glass
+for (const [what, body, floor = 'rough(1)', eye = '.at(0, cm(40), cm(14)).look([0, 0, 0]).focus([0, 0, 0])'] of [
   ['a glass ball', 's.put("ball", shape.sphere(cm(3)).at(0, cm(4), 0).of(glass));'],
   ['a dispersing ball', 's.put("ball", shape.sphere(cm(3)).at(0, cm(4), 0).of(matter("c").clear({ ior: 1.6, abbe: 20 })));'],
   ['a mirror ring', 's.put("ring", shape.cylinder(cm(4), cm(3), mm(1)).cut(shape.cylinder(cm(3.7), cm(5)), mm(0.4)).at(0, cm(1.6), 0).of(matter("m").color("#f0c0a0").metal().rough(0.12)));'],
-] as const) test(`photons agree with path tracing: ${what}`, async t => {
-  const at = (mode: string) => `s.put("floor", shape.box(cm(60), cm(2), cm(60)).at(0, cm(-1), 0).of(matter("p").color("#c0c0c0").rough(1))); ${body} s.put("lamp", light.sphere(cm(7)).kelvin(5000).power(watt(40)).at(cm(-16), cm(30), cm(-10)).hidden()); s.sky({ top: "#000000", horizon: "#000000", ground: "#000000" }); s.look({ exposure: 1e-3, caustics: "${mode}" }); s.camera(c => c.lens(mm(50), 16).at(0, cm(40), cm(14)).look([0, 0, 0]).focus([0, 0, 0]));`;
+  ['a glass ball on varnish', 's.put("ball", shape.sphere(cm(4)).at(0, cm(4.5), 0).of(glass));', 'rough(0.35).coat({ rough: 0.08 })', LOW],
+] as [string, string, string?, string?][]) test(`photons agree with path tracing: ${what}`, async t => {
+  const at = (mode: string) => `s.put("floor", shape.box(cm(60), cm(2), cm(60)).at(0, cm(-1), 0).of(matter("p").color("#c0c0c0").${floor})); ${body} s.put("lamp", light.sphere(cm(7)).kelvin(5000).power(watt(40)).at(cm(-16), cm(30), cm(-10)).hidden()); s.sky({ top: "#000000", horizon: "#000000", ground: "#000000" }); s.look({ exposure: 1e-3, caustics: "${mode}" }); s.camera(c => c.lens(mm(50), 16)${eye});`;
   const a = await shot(at('path'), 1536), a2 = await shot(at('path'), 1536, 2), b = await shot(at('photons'), 384);
   const noise = pct(mean(a), mean(a2)), diff = pct(mean(b), mean(a).map((x, i) => (x + mean(a2)[i]) / 2));
   // and where it matters most: the brightest twentieth of the picture

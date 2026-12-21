@@ -326,14 +326,14 @@ fn walk(i: i32, p0: vec3f, n0: vec3f, mfp: f32, tint: vec3f) -> Walk {
 // counts them all, so a bright focus costs no more to look up than a dim one.
 const PHOTONS: u32 = 131072u; const BUCKETS: u32 = 262144u; const KEEP: u32 = 8u;
 fn bucket(c: vec3i) -> u32 { return (pcg3(vec3u(c)).x % BUCKETS) * (KEEP + 1u); }
-fn gathered(p: vec3f, n: vec3f) -> vec3f { // light arriving per area
+fn gathered(p: vec3f, n: vec3f, coat: f32) -> vec3f { // light arriving per area, less what a coat sends back
   let r = bitcast<f32>(U.count.w); if (r <= 0.0 || U.count.z == 0u) { return vec3f(0.0); }
   let b = vec3i(floor(p / (2.0 * r) - 0.5)); var sum = vec3f(0.0);
   for (var k = 0; k < 8; k++) {
     let at = bucket(b + vec3i(k & 1, (k >> 1u) & 1, k >> 2u)); let all = atomicLoad(&GRID[at]); let kept = min(all, KEEP); var here = vec3f(0.0);
     for (var j = 0u; j < kept; j++) {
       let i = atomicLoad(&GRID[at + 1u + j]); let q = PHO[i * 3u]; let d = q.xyz - p; let d2 = dot(d, d); let off = dot(d, n);
-      if (d2 < r * r && abs(off) < 0.35 * r && dot(PHO[i * 3u + 2u].xyz, n) > 0.5) { here += PHO[i * 3u + 1u].xyz * (1.0 - d2 / (r * r)); }
+      if (d2 < r * r && abs(off) < 0.35 * r && dot(PHO[i * 3u + 2u].xyz, n) > 0.5) { here += PHO[i * 3u + 1u].xyz * (1.0 - d2 / (r * r)) * (1.0 - coat * schlick(vec3f(0.04), PHO[i * 3u + 2u].w).x); }
     }
     if (kept > 0u) { sum += here * f32(all) / f32(kept); }
   }
@@ -370,7 +370,7 @@ fn photons(@builtin(global_invocation_id) id: vec3u) {
         beta *= schlick(s.f0, dot(wo, a)) * s.ms * (1.0 + smithL(wo.z, s.a)) / (1.0 + smithL(wo.z, s.a) + smithL(wi.z, s.a)); rd = B * wi; ro = p + g * 2.0 * EPS; met = true;
       } else {
         if (!met) { return; } // straight from the lamp: the camera's own paths ask for that light
-        PHO[me * 3u] = vec4f(p, 0.0); PHO[me * 3u + 1u] = vec4f(beta, 0.0); PHO[me * 3u + 2u] = vec4f(g, 0.0);
+        PHO[me * 3u] = vec4f(p, 0.0); PHO[me * 3u + 1u] = vec4f(beta, 0.0); PHO[me * 3u + 2u] = vec4f(g, -dot(rd, g));
         let at = bucket(vec3i(floor(p / (2.0 * bitcast<f32>(U.count.w))))); let c = atomicAdd(&GRID[at], 1u);
         if (c < KEEP) { atomicStore(&GRID[at + 1u + c], me); } else { let k = u32(rnd() * f32(c + 1u)); if (k < KEEP) { atomicStore(&GRID[at + 1u + k], me); } }
         return;
@@ -388,6 +388,7 @@ fn radiance(ro0: vec3f, rd0: vec3f) -> Sample {
   var pdf = 0.0;       // density of the last scattered direction
   var asked = false; var askP = ro0;  // lamps were already sampled from the last rough point
   var bent = false;    // and the path has been refracted since
+  var own = vec3f(0.0); // of the light a bent path finds, the share the photon map does not hold: what a varnish mirrors
   let nl = i32(U.count.y); let mode = U.skyH.w; let straight = mode > 0.5; let photons = mode > 1.5; // photons: bent light from lamps comes from the map
   var landed = false;  // the path has touched something matt, and only mirrors and glass since
   var b = 0;
@@ -396,8 +397,8 @@ fn radiance(ro0: vec3f, rd0: vec3f) -> Sample {
     let t = min(h.t, lh.t); dist += min(t, 1e3);
     if (m >= 0) { beta *= exp(-med(m).xyz * min(t, 10.0)); if (!guides) { see *= exp(-med(m).xyz * min(t, 10.0)); } }
     if (lh.i >= 0) {
-      var w = 1.0;
-      if (asked) { if (!bent) { let q = pdfLight(lh.i, askP, rd, distance(ro + rd * lh.t, askP)) * reach(lh.i, askP) / max(reachAll(askP), 1e-20); w = pdf * pdf / (pdf * pdf + q * q); } else { w = 0.0; } }
+      var w = vec3f(1.0);
+      if (asked) { if (!bent) { let q = pdfLight(lh.i, askP, rd, distance(ro + rd * lh.t, askP)) * reach(lh.i, askP) / max(reachAll(askP), 1e-20); w = vec3f(pdf * pdf / (pdf * pdf + q * q)); } else { w = own; } }
       out.L += min(beta * LIT[lh.i].L.xyz * w, vec3f(select(U.skyG.w, 1e6, b == 0)));
       if (!guides) { out.n = -rd; out.depth = dist; }
       break;
@@ -441,7 +442,7 @@ fn radiance(ro0: vec3f, rd0: vec3f) -> Sample {
     }
     let fromA = at + n * 2.0 * EPS;
     let mirror = photons && h.obj != LIQ && (OBJ[max(h.obj, 0) % 1000].fl.x & 4u) != 0u; let mapped = mirror && landed;
-    if (photons && !mirror && (inside || !through)) { let e = gathered(at, n); if (inside) { out.L += beta * tone * e / PI; } else { out.L += beta * M.color * (1.0 - M.metal) * (1.0 - l.F) * (1.0 - l.Fc) * e / PI; } }
+    if (photons && !mirror && (inside || !through)) { let e = gathered(at, n, select(M.coat, 0.0, inside)); if (inside) { out.L += beta * tone * e / PI; } else { out.L += beta * M.color * (1.0 - M.metal) * (1.0 - l.F) * (1.0 - l.Fc) * e / PI; } }
     // lamps, asked directly
     let total = reachAll(fromA);
     if (total > 0.0 && !mapped) {
@@ -457,11 +458,15 @@ fn radiance(ro0: vec3f, rd0: vec3f) -> Sample {
       }
     }
     // and on
-    if (inside) { rd = cosine(n, rnd2()); pdf = max(dot(rd, n), 0.0) / PI; beta *= tone; }
+    if (inside) { rd = cosine(n, rnd2()); pdf = max(dot(rd, n), 0.0) / PI; beta *= tone; own = vec3f(0.0); }
     else {
       let wi = sampleSurface(l, wo, rnd(), rnd2()); if (wi.z <= 0.0) { break; }
       let f = evalSurface(M, l, wo, wi, !through); if (f.w <= 0.0) { break; }
       beta *= f.xyz / f.w; pdf = f.w; rd = B * wi;
+      if (photons && !mirror) { // exactly what the gathered light was multiplied by, taken off
+        let matt = select(M.color * (1.0 - M.metal) * (1.0 - l.F) * (1.0 - l.Fc) * (1.0 - M.coat * schlick(vec3f(0.04), wi.z).x) * wi.z / PI, vec3f(0.0), through);
+        own = (f.xyz - matt) / max(f.xyz, vec3f(1e-9));
+      }
     }
     ro = fromA; askP = fromA; asked = total > 0.0 || mapped; bent = mapped; landed = landed || !mirror; b++;
     if (b > 2) { let q = clamp(max(max(beta.x, beta.y), beta.z), 0.05, 0.95); if (rnd() > q) { break; } beta /= q; }
