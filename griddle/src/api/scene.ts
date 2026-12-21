@@ -96,7 +96,7 @@ export class SceneBuilder {
     return thing;
   }
   /** the camera: s.camera(c => c.lens(mm(85), 4).frame(s.cup)) */
-  camera(f: (c: CameraBuilder) => unknown): void { const c = new CameraBuilder(); f(guard(c, 'the camera')); c._settle(); this._d.camera = c.c; }
+  camera(f: (c: CameraBuilder) => unknown): void { if (typeof f !== 'function') throw new Griddled({ code: 'not-a-function', message: 'camera(…) takes a function that is handed the camera', hint: 's.camera(c => c.lens(mm(50), 4).at(0, cm(10), cm(30)).look([0, 0, 0]))', ...callSite() }); const c = new CameraBuilder(); f(guard(c, 'the camera')); c._settle(); this._d.camera = c.c; }
   /** the point that appears at (x, y) in the picture, `far` metres away: x from -1 (left edge) to 1, y upwards on the same scale. Call it after camera() */
   inView(x: number, y: number, far: number): P3 { const c = this._d.camera, A = axes(c.pos, c.look), t = 0.018 / c.focal; return c.pos.map((v, i) => v + far * (A.z[i] + t * (x * A.x[i] + y * A.y[i]))) as P3; }
   /** the light from all around: { top, horizon, ground, power } */

@@ -6,11 +6,12 @@ Griddle is a scene language, a fluid simulator and a path tracer for pictures of
 
 ## Keep the picture log going
 
-The user follows the work on a picture log, a small slop app in `griddle/feed/`. Post while you work, not only at the end.
+The user follows the work on a picture log, a small slop app in `griddle/feed/`. Post while you work, not only at the end. The
+user asked for frequent posts, and the more frequent the better: a rough picture now beats a finished one in an hour.
 
 - **When:** after every render worth looking at, every fault found (before and after, side by side), every experiment that
-  settles a question, also when it proves you wrong. If half an hour of work has passed without a post, post what you are
-  looking at. Set the status line whenever the task changes.
+  settles a question, also when it proves you wrong. If ten minutes of work have passed without a post, post what you are
+  looking at, also when it is half done. Set the status line whenever the task changes.
 - **How**, from `griddle/`:
   ```bash
   node scripts/post.ts out/x.png "Title" --note "What it shows." \
@@ -38,9 +39,12 @@ The user follows the work on a picture log, a small slop app in `griddle/feed/`.
 
 - Node runs the TypeScript directly: only syntax that can be erased, no enums or parameter properties. Nothing type-checks yet.
 - Temporary files go to `griddle/out/`, which git ignores.
-- One GPU is shared by everything. Run timings alone and interleaved, and run tests in parts (one file at a time).
+- One GPU is shared by everything. Start every command that uses it as `lockf -k out/gpu.lock <command>` from `griddle/`, and
+  keep each one under a minute, so that two agents take turns. Run timings alone and interleaved, and run tests in parts (one file at a time).
   `AbortError` or a lost device usually means too much work was queued or another job had the GPU: queue less, then try again.
 - Advance liquids with `await engine.reach(t)`, one frame at a time, never with one long `seek`.
+- To see what a liquid does, use `scripts/inspect.ts <scene> --by speed|distance|age [--cut z=0.01] [--surface]`: particles, cells
+  and surface in 30 ms, without tracing light. The workbench has the same view.
 - Useful: `scripts/render.ts` (one scene), `scripts/presets.ts '<regex>' [--check]` (presets and thumbnails),
   `scripts/browser.ts` (the workbench in headless Chrome), `scripts/stages.ts` (where the time goes).
 - A new verb or pantry item needs a one-line `/** … */` comment. The workbench's reference and completions are made from it.

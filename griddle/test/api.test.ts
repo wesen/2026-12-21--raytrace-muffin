@@ -17,6 +17,7 @@ test('a misspelt setting is an error at its line', () => {
     assert.equal(p.code, 'no-setting', p.message); assert.equal(p.line, 3, line); assert.match(p.message, new RegExp(`"${wrong}".*"${right}"`));
   }
 });
+test('camera() without a function says what it wants', () => { const p = problem('s.camera({ at: [0, 0, 1] });'); assert.equal(p?.code, 'not-a-function'); assert.equal(p?.line, 3); assert.match(p!.hint!, /s\.camera\(c =>/); });
 test('the right settings are accepted', () => {
   assert.equal(problem('matter("m").coat({ weight: 1, rough: 0.1 }).sheen({ color: "#ffffff", weight: 1 }).scatter({ depth: mm(2), tint: "#ffffff" }); matter("n").clear({ ior: 1.4, tint: "#ffcc88", at: mm(2), abbe: 40 }); s.range("a", { min: 0, max: 1, value: 0.5, step: 0.1, log: false, unit: "", about: "x" });'), null);
 });

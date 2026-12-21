@@ -5,6 +5,8 @@ import PRESETS from 'virtual:presets';
 import REFERENCE from 'virtual:reference';
 import { Stage } from './stage.ts';
 import type { Status } from './stage.ts';
+import { viridis } from '../render/inspect.ts';
+import type { Inspect, InspectReport } from '../render/inspect.ts';
 import { makeEditor } from './editor.ts';
 import type { Preset } from './types.ts';
 import type { Knob, KnobValue } from '../api/scene.ts';
@@ -61,10 +63,22 @@ function Reference() {
   const [q, setQ] = useState(''), hits = REFERENCE.filter(r => `${r.on} ${r.name} ${r.text}`.toLowerCase().includes(q.toLowerCase())), groups = [...new Set(hits.map(r => r.on))];
   return <div class="ref"><input type="search" placeholder="Search the API" value={q} onInput={e => setQ(e.currentTarget.value)} />{groups.map(g => <section><h3>{g}</h3><dl>{hits.filter(r => r.on === g).map(r => <><dt>{r.name}<span>{r.args}</span></dt><dd>{r.text}</dd></>)}</dl></section>)}</div>;
 }
+/** what the inspect view shows, and what its colours mean */
+function InspectBar({ look, seen, plan, set }: { look: Inspect; seen: InspectReport | null; plan: { lo: number[]; hi: number[]; h: number } | null; set: (o: Inspect) => void }) {
+  const k = look.cut ? 'xyz'.indexOf(look.cut.axis) : 0, mid = (i: number) => (plan ? (plan.lo[i] + plan.hi[i]) / 2 : 0), stops = Array.from({ length: 9 }, (_, i) => `rgb(${viridis(i / 8).map(v => Math.round(v * 255)).join(' ')})`).join(', ');
+  return <div class="inspect">
+    <label>Colour by <select value={look.by} onChange={e => set({ ...look, by: e.currentTarget.value as Inspect['by'] })}><option value="speed">speed</option><option value="distance">distance to the nearest solid</option><option value="age">age</option></select></label>
+    <label>Cut <select value={look.cut?.axis ?? ''} onChange={e => { const a = e.currentTarget.value as 'x' | ''; set({ ...look, cut: a ? { axis: a, at: mid('xyz'.indexOf(a)) } : null }); }}><option value="">nowhere</option><option value="x">across x</option><option value="y">across y</option><option value="z">across z</option></select></label>
+    {look.cut && plan && <label class="grow"><input type="range" aria-label="Where to cut" min={plan.lo[k]} max={plan.hi[k]} step={plan.h / 4} value={look.cut.at} onInput={e => set({ ...look, cut: { ...look.cut!, at: +e.currentTarget.value } })} /><output>{(look.cut.at * 1000).toFixed(1)} mm</output></label>}
+    <label class="check"><input type="checkbox" checked={!!look.surface} onChange={e => set({ ...look, surface: e.currentTarget.checked })} />Surface</label>
+    {seen && <div class="scale"><i style={{ background: `linear-gradient(90deg, ${stops})` }} /><p>{seen.legend.map(l => <span>{l[1]}</span>)}</p></div>}
+    {seen && <output>{seen.drawn.toLocaleString('en')} particles{seen.inside ? <b>, {seen.inside.toLocaleString('en')} inside solids</b> : ', none inside solids'}</output>}
+  </div>;
+}
 const TABS = ['Scene', 'Kernels', 'Stages', 'Reference'] as const;
 function App() {
   const canvas = useRef<HTMLCanvasElement>(null), host = useRef<HTMLDivElement>(null), stage = useRef<Stage>(null!), editor = useRef<ReturnType<typeof makeEditor>>(null!), probs = useRef<Status['problems']>([]);
-  const [s, setS] = useState<Status | null>(null), [tab, setTab] = useState<(typeof TABS)[number]>('Scene'), [gallery, setGallery] = useState(false), [current, setCurrent] = useState(''), [playing, setPlaying] = useState(false), [view, setView] = useState(0), [denoise, setDenoise] = useState(true);
+  const [s, setS] = useState<Status | null>(null), [tab, setTab] = useState<(typeof TABS)[number]>('Scene'), [gallery, setGallery] = useState(false), [current, setCurrent] = useState(''), [playing, setPlaying] = useState(false), [view, setView] = useState(0), [denoise, setDenoise] = useState(true), [look, setLook] = useState<Inspect>({ by: 'speed', cut: null, surface: false });
   const pick = (p: Preset) => { setCurrent(p.id); editor.current.set(p.source); stage.current.playing = false; setPlaying(false); stage.current.open(p.source, true); history.replaceState(null, '', `#${p.id}`); };
   useEffect(() => {
     const st = (stage.current = new Stage(canvas.current!, x => { probs.current = x.problems; setS(x); })); let timer = 0;
@@ -78,12 +92,13 @@ function App() {
   return <main>
     <section class="left">
       <header class="bar"><h1>Griddle</h1><button class="pick" onClick={() => setGallery(true)}><b>{d?.name ?? 'Loading'}</b><small>{p?.group ?? ''}</small></button><span class="grow" />
-        <span class={`pill ${s?.state ?? 'starting'}`} role="status">{!s || s.state === 'starting' ? 'Starting the GPU' : s.state === 'compiling' ? 'Compiling' : s.state === 'broken' ? 'Does not run' : `${s.spp} samples, ${s.ms.toFixed(0)} ms each`}</span>
-        <select aria-label="What to show" value={view} onChange={e => { const v = +e.currentTarget.value; setView(v); stage.current.view = v as 0; stage.current.show(); }}><option value={0}>Picture</option><option value={1}>Colours</option><option value={2}>Normals</option><option value={3}>Distance</option></select>
+        <span class={`pill ${s?.state ?? 'starting'}`} role="status">{!s || s.state === 'starting' ? 'Starting the GPU' : s.state === 'compiling' ? 'Compiling' : s.state === 'broken' ? 'Does not run' : view === 4 ? `Inspecting, ${s.ms.toFixed(0)} ms` : `${s.spp} samples, ${s.ms.toFixed(0)} ms each`}</span>
+        <select aria-label="What to show" value={view} onChange={e => { const v = +e.currentTarget.value; setView(v); stage.current.view = (v === 4 ? 0 : v) as 0; stage.current.inspect = v === 4 ? look : null; stage.current.show(); }}><option value={0}>Picture</option><option value={1}>Colours</option><option value={2}>Normals</option><option value={3}>Distance</option>{wet && <option value={4}>Inspect the liquid</option>}</select>
         <label class="check"><input type="checkbox" checked={denoise} onChange={e => { setDenoise(e.currentTarget.checked); stage.current.denoise = e.currentTarget.checked; stage.current.show(); }} />Denoise</label>
         <button onClick={() => stage.current.home()}>Reset view</button><button onClick={save}>Save PNG</button></header>
       <div class="view"><canvas ref={canvas} aria-label="The rendered scene. Drag to turn, shift-drag to move, scroll to zoom" onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)} onPointerMove={drag} onContextMenu={e => e.preventDefault()} onWheel={e => { e.preventDefault(); stage.current.orbit(0, 0, Math.exp(e.deltaY * 0.0012)); }} />
         {s?.state === 'broken' && <div class="veil"><p>{d ? 'This is the last version that ran.' : 'Nothing to show yet.'}</p></div>}</div>
+      {wet && view === 4 && <InspectBar look={look} seen={s!.seen} plan={stage.current.engine?.run?.plan ?? null} set={o => { setLook(o); stage.current.inspect = o; stage.current.show(); }} />}
       {wet && <div class="time"><button onClick={() => { const n = !playing; setPlaying(n); stage.current.playing = n; }}>{playing ? 'Pause' : 'Play'}</button>
         <div class="track"><i style={{ width: `${(100 * s!.simulated) / s!.frames}%` }} /><input type="range" aria-label="Time" min={0} max={d!.seconds} step={1 / 24} value={s!.time} onInput={e => stage.current.seek(+e.currentTarget.value)} /></div>
         <output>{s!.time.toFixed(2)} s{s!.simulated < s!.frames && s!.simulated / 24 < s!.time ? `, simulating ${s!.simulated}/${s!.frames}` : ''}</output></div>}

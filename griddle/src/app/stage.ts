@@ -4,10 +4,13 @@ import type { LoadReport } from '../render/engine.ts';
 import { load, toProblem } from '../api/index.ts';
 import type { KnobValue, SceneData, SceneDef } from '../api/index.ts';
 import type { Problem } from '../problem.ts';
+import type { Inspect, InspectReport } from '../render/inspect.ts';
 
 export interface Status {
   state: 'starting' | 'ready' | 'compiling' | 'broken'; problems: Problem[]; data: SceneData | null; report: (LoadReport & { build: number }) | null;
   spp: number; ms: number; time: number; simulated: number; frames: number; exposure: number; loads: number;
+  /** what the inspect view found, while it is on */
+  seen: InspectReport | null;
 }
 const BLIT = `@group(0) @binding(0) var t: texture_2d<f32>; @group(0) @binding(1) var s: sampler;
 struct V { @builtin(position) p: vec4f, @location(0) uv: vec2f }
@@ -16,11 +19,11 @@ struct V { @builtin(position) p: vec4f, @location(0) uv: vec2f }
 
 export class Stage {
   engine!: Engine; canvas: HTMLCanvasElement; ctx!: GPUCanvasContext; status: Status; onStatus: (s: Status) => void;
-  def: SceneDef | null = null; given: Record<string, KnobValue> = {}; time = 0; playing = false; view: 0 | 1 | 2 | 3 = 0; denoise = true; limit = 1024; scale = 1;
+  def: SceneDef | null = null; given: Record<string, KnobValue> = {}; time = 0; playing = false; view: 0 | 1 | 2 | 3 = 0; denoise = true; limit = 1024; scale = 1; inspect: Inspect | null = null;
   private pending: { source: string | null } | null = null; private busy = false; private quickUntil = 0; private blit!: GPURenderPipeline; private smp!: GPUSampler; private dirty = true; private last = 0;
   constructor(canvas: HTMLCanvasElement, onStatus: (s: Status) => void) {
     this.canvas = canvas; this.onStatus = onStatus;
-    this.status = { state: 'starting', problems: [], data: null, report: null, spp: 0, ms: 0, time: 0, simulated: 0, frames: 0, exposure: 1, loads: 0 };
+    this.status = { state: 'starting', problems: [], data: null, report: null, spp: 0, ms: 0, time: 0, simulated: 0, frames: 0, exposure: 1, loads: 0, seen: null };
   }
   async start(): Promise<void> {
     const a = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
@@ -72,18 +75,23 @@ export class Stage {
       if (this.playing && e.run) { this.time += Math.min(0.1, (now - this.last) / 1000); if (this.time > e.data.seconds) this.time = 0; } this.last = now;
       const there = e.seek(this.time, 1); if (this.playing && !there) this.time = Math.min(this.time, e.run!.done / 24);
       const t = performance.now();
-      if (e.spp < this.limit) {
+      if (this.inspect) { // no light is traced: only the state of the simulation is drawn, again whenever time or the viewer moves
+        const at = [e.run?.shown, w, h, JSON.stringify(e.cam), JSON.stringify(this.inspect)].join(); if (at !== this.seenAt) { this.seenAt = at; this.dirty = true; }
+      } else if (e.spp < this.limit) {
         const before = e.spp; e.sample(1); await e.idle(); const ms = performance.now() - t; this.emit({ ms: this.status.ms ? this.status.ms * 0.9 + ms * 0.1 : ms });
         if (ms < 12) { e.sample(Math.min(3, Math.floor(14 / ms))); } if (!e.metered && before >= 1) { await e.meter(); this.emit({ exposure: e.exposure }); } this.dirty = true;
       }
       if (this.dirty) { this.dirty = false; await this.present(); }
+      const what = e.run?.trouble; if (what && !this.status.problems.some(q => q.code === 'liquid-trouble')) this.emit({ problems: [...this.status.problems, { code: 'liquid-trouble', severity: 'warning', message: `The liquid cannot be trusted from here on: ${what}`, hint: 'try a smaller detail(…), or pour more slowly' }] });
       this.emit({ spp: e.spp, time: this.time, simulated: e.run?.done ?? 0 });
     } finally { this.busy = false; }
   }
+  private seenAt = '';
   private async present(): Promise<void> {
     const e = this.engine; if (this.canvas.width !== e.w || this.canvas.height !== e.h) { this.canvas.width = e.w; this.canvas.height = e.h; }
-    const src = await e.display({ view: this.view, denoise: this.denoise }), enc = e.dev.createCommandEncoder(), c = enc.beginRenderPass({ colorAttachments: [{ view: this.ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }] });
+    let src: GPUTexture; if (this.inspect) { const t = performance.now(), r = await e.inspect(this.inspect); src = r.screen; this.emit({ seen: r.report, ms: performance.now() - t }); } else src = await e.display({ view: this.view, denoise: this.denoise });
+    const enc = e.dev.createCommandEncoder(), c = enc.beginRenderPass({ colorAttachments: [{ view: this.ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }] });
     c.setPipeline(this.blit); c.setBindGroup(0, e.dev.createBindGroup({ layout: this.blit.getBindGroupLayout(0), entries: [{ binding: 0, resource: src.createView() }, { binding: 1, resource: this.smp }] })); c.draw(3); c.end(); e.dev.queue.submit([enc.finish()]);
   }
-  async png(): Promise<Blob> { const e = this.engine, px = await e.pixels({ view: this.view, denoise: this.denoise }), c = new OffscreenCanvas(e.w, e.h); for (let i = 3; i < px.length; i += 4) px[i] = 255; c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(px), e.w, e.h), 0, 0); return c.convertToBlob({ type: 'image/png' }); }
+  async png(): Promise<Blob> { const e = this.engine, px = await e.pixels({ view: this.view, denoise: this.denoise, inspect: this.inspect ?? undefined }), c = new OffscreenCanvas(e.w, e.h); for (let i = 3; i < px.length; i += 4) px[i] = 255; c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(px), e.w, e.h), 0, 0); return c.convertToBlob({ type: 'image/png' }); }
 }
