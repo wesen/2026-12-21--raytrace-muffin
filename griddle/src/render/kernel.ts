@@ -8,6 +8,8 @@
 //   3. Scattering solids are walked with the distance function: if the next free flight is shorter than the distance to
 //      the surface, it cannot leave, and one evaluation settles it.
 
+import { LOSS } from './loss.ts';
+
 export const STRUCTS = /* wgsl */ `
 struct Obj { r0: vec4f, r1: vec4f, r2: vec4f, lo: vec4f, hi: vec4f, med: vec4f, ix: vec4u, fl: vec4u, bk: vec4f, bl: vec4f, }
 struct Light { a: vec4f, b: vec4f, c: vec4f, n: vec4f, L: vec4f, }
@@ -43,7 +45,7 @@ const WHITE = (() => {
   }
   return `const WHITE = vec3f(${s.map(q => q.toFixed(6)).join(', ')});\n`;
 })();
-export const TRACER = PI + WHITE + /* wgsl */ `
+export const TRACER = PI + WHITE + LOSS + /* wgsl */ `
 // ---------------------------------------------------------------- baked shapes
 // A shape that costs a lot is sampled into a 3D texture when the scene loads (see bake.ts). Reading that is one fetch. It
 // is a little wrong, by at most ob.bk.w, so it decides only where the surface is farther away than twice that; in the thin
@@ -236,8 +238,11 @@ fn ggxD(h: f32, a: f32) -> f32 { let k = h * h * (a * a - 1.0) + 1.0; return a *
 fn smithL(c: f32, a: f32) -> f32 { return 0.5 * (sqrt(1.0 + a * a * (1.0 - c * c) / max(c * c, 1e-9)) - 1.0); }
 /** a visible facet's normal (Dupuy and Benyoub 2023: a spherical cap, no change of basis) */
 fn facet(v: vec3f, a: f32, u: vec2f) -> vec3f { let w = normalize(vec3f(v.xy * a, v.z)); let ph = 2.0 * PI * u.x; let z = (1.0 - u.y) * (1.0 + w.z) - w.z; let s = sqrt(clamp(1.0 - z * z, 0.0, 1.0)); let h = vec3f(s * cos(ph), s * sin(ph), z) + w; return normalize(vec3f(h.xy * a, max(h.z, 1e-6))); }
-/** how much of the light one bounce off rough facets returns (Karis's fit); the rest is given back as further bounces */
-fn oneBounce(c: f32, r: f32) -> f32 { let q = r * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04); let a = min(q.x * q.x, exp2(-9.28 * c)) * q.x + q.y; return clamp((-1.04 * a + q.z) + (1.04 * a + q.w), 0.1, 1.0); }
+/** how much of the light one bounce off rough facets returns, from a table; the rest is given back as further bounces */
+fn oneBounce(c: f32, r: f32) -> f32 {
+  let q = clamp(vec2f(sqrt(clamp(c, 0.0, 1.0)), r), vec2f(0.0), vec2f(1.0)) * 15.0; let i = min(vec2u(q), vec2u(14u)); let f = q - vec2f(i);
+  return 1.0 - mix(mix(lossAt(i.x, i.y), lossAt(i.x + 1u, i.y), f.x), mix(lossAt(i.x, i.y + 1u), lossAt(i.x + 1u, i.y + 1u), f.x), f.y);
+}
 
 struct Lobes { f0: vec3f, a: f32, ca: f32, pc: f32, ps: f32, F: vec3f, Fc: f32, ms: vec3f, }
 fn lobes(m: Mat, c: f32) -> Lobes {

@@ -16,10 +16,12 @@ const show = (a: number[]) => a.map(x => `${(x * 100).toFixed(2)}%`).join(' ');
 
 test('white things in a white room vanish', async t => {
   // every surface returns all the light it gets, so the picture must be the sky's colour everywhere
-  for (const [what, m] of [['matt', 'matter("w").color("#ffffff").rough(1).ior(1.0001)'], ['clear glass', 'matter("w").clear({ ior: 1.5 })'], ['polished metal', 'matter("w").color("#ffffff").metal().rough(0.1)'], ['rough metal', 'matter("w").color("#ffffff").metal().rough(0.7)']]) {
+  const off: [string, number][] = [];
+  for (const [what, m] of [['matt', 'matter("w").color("#ffffff").rough(1).ior(1.0001)'], ['clear glass', 'matter("w").clear({ ior: 1.5 })'], ...[0.05, 0.1, 0.3, 0.5, 0.7, 1].map(r => [`metal, rough ${r}`, `matter("w").color("#ffffff").metal().rough(${r})`])]) {
     const px = await shot(`s.put("ball", shape.sphere(cm(5)).of(${m})); s.sky({ top: "#ffffff", horizon: "#ffffff", ground: "#ffffff", power: 1 }); s.look({ exposure: 1, bounces: 40, shadows: "path" }); s.camera(c => c.lens(mm(50), 16).at(0, 0, cm(40)).look([0, 0, 0]).focus([0, 0, 0]));`, 128);
-    const d = mean(px, (x, y) => Math.hypot(x - 48, y - 32) < 15)[1] - 1; t.diagnostic(`${what}: ${(d * 100).toFixed(2)}% off`); assert.ok(Math.abs(d) < 0.04, `${what} is off by ${(d * 100).toFixed(1)}%`);
+    const d = mean(px, (x, y) => Math.hypot(x - 48, y - 32) < 15)[1] - 1; t.diagnostic(`${what}: ${(d * 100).toFixed(2)}% off`); off.push([what, d]);
   }
+  for (const [what, d] of off) assert.ok(Math.abs(d) < 0.01, `${what} is off by ${(d * 100).toFixed(1)}%`);
 });
 for (const [what, body] of [
   ['a glass ball', 's.put("ball", shape.sphere(cm(3)).at(0, cm(4), 0).of(glass));'],

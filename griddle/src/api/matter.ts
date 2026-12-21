@@ -57,7 +57,7 @@ export class MatterImpl {
 
   /** @internal */ _compiled(): Instance {
     const root = { ...this.look, tintAt: this.look.tintAt };
-    return compile(root, 'matter', this.name, kb => emitMatter(kb, root));
+    return compile(root, `matter/${leftOut(root)}`, this.name, kb => emitMatter(kb, root));
   }
   /** what is left of white light after `d` metres, linear RGB */
   through(d: number): number[] { const t = this.look.tint; const c = typeof t === 'string' ? parseColor(t) : (t as number[]); return c.map(x => Math.max(x, 1e-3) ** (d / this.look.tintAt)); }
@@ -69,6 +69,10 @@ function unit(what: string, x: Field): Field {
   if (typeof x === 'number' && (x < 0 || x > 1)) throw new Griddled({ code: 'range', message: `${what} is ${x}; it goes from 0 to 1`, ...callSite() });
   return x;
 }
+
+/** the terms emitMatter leaves out of the code. This is decided from values, and a kernel's key only knows that a number
+ *  is there, not that it is 0; without this in the key, brass compiled after chalk came out as chalk */
+const leftOut = (l: Look): string => (['metal', 'coat', 'film', 'depth', 'sheen', 'glowPower'] as const).filter(k => l[k] === 0).join(',') + (l.clear ? '' : ',clear') + (l.bump ? '' : ',bump');
 
 function emitMatter(kb: KernelBuilder, l: Look): V[] {
   const p = kb.input('p', 'v3');
