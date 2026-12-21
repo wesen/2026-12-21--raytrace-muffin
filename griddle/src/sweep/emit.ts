@@ -8,6 +8,8 @@ import type { Nest } from './nest.ts';
 
 export interface Dialect {
   js: boolean;
+  /** write out the innermost 1, 2 or 3 loops over a particle's 27 cells, with the offsets 0, 1, 2 folded in */
+  unroll?: number;
   slot: (ix: number) => string;
   /** an input that is not a loop variable: a particle's or a cell's own number, or a grid field at the current cell */
   input: (key: string) => string;
@@ -23,7 +25,7 @@ export const AX = ['x', 'y', 'z'] as const;
 export const ident = (key: string) => key.replace(/-/g, 'm').replace(/[^\w]/g, '_').replace(/^_/, 'in_');
 
 export class Printer {
-  n: Nest; D: Dialect; roots: V[]; level = new Map<V, number>(); done = new Set<V>(); used = new Set<string>(); values: V[];
+  n: Nest; D: Dialect; roots: V[]; level = new Map<V, number>(); done = new Set<V>(); used = new Set<string>(); values: V[]; private known = new Map<string, string>(); private same = new Map<V, string>();
   constructor(n: Nest, D: Dialect) {
     this.n = n; this.D = D; this.roots = n.roots(); this.values = n.fn.values().filter((v: any) => v.hasResult);
     for (const v of this.values) { const a = (v as any).args as V[]; this.level.set(v, isConst(v) ? -2 : v.kind === 'slot' ? -1 : v.kind === 'in' ? levelOf((v as any).attrs.key) : Math.max(...a.map(x => this.level.get(x)!))); if (v.kind === 'in') this.used.add((v as any).attrs.key); }
@@ -34,8 +36,8 @@ export class Printer {
     const t = (v as any).attrs;
     if (isConst(v)) { const c = constOf(v); return typeof c === 'boolean' ? String(c) : num(c as number, this.D.js); }
     if (v.kind === 'slot') return this.D.slot(t.ix);
-    if (v.kind === 'in') return ident(t.key);
-    return `v${(v as any).id}`;
+    if (v.kind === 'in') return this.known.get(t.key) ?? ident(t.key);
+    return this.same.get(v) ?? `v${(v as any).id}`;
   }
   root(i: number): string { return this.ref(this.roots[i]); }
   text(v: V): string {
@@ -53,9 +55,18 @@ export class Printer {
   section(level: number, need?: V[]): string[] {
     let set: Set<V> | null = null; if (need) { set = new Set(); const go = (v: V) => { if (set!.has(v)) return; set!.add(v); (v as any).args.forEach(go); }; need.forEach(go); }
     const out: string[] = [];
-    for (const v of this.values) { if (this.done.has(v) || this.level.get(v) !== level || ['const', 'slot', 'in'].includes(v.kind) || (set && !set.has(v))) continue; this.done.add(v); out.push(`${this.let} v${(v as any).id} = ${this.text(v)};`); }
+    for (const v of this.values) { if (this.done.has(v) || this.level.get(v) !== level || ['const', 'slot', 'in'].includes(v.kind) || (set && !set.has(v))) continue; this.done.add(v); const f = this.fold(v); if (f !== null) this.same.set(v, f); else out.push(`${this.let} v${(v as any).id} = ${this.text(v)};`); }
     return out;
   }
+  /** with offsets known, much of an unrolled body is a product with 0 or 1 */
+  private fold(v: V): string | null {
+    if (!this.known.size || (v.kind !== 'mul' && v.kind !== 'add')) return null;
+    const [a, b] = ((v as any).args as V[]).map(x => this.ref(x)), zero = num(0, this.D.js), one = num(1, this.D.js);
+    if (v.kind === 'add') return a === zero ? b : b === zero ? a : null;
+    return a === zero || b === zero ? zero : a === one ? b : b === one ? a : null;
+  }
+  /** print a part of the program once more, as if for the first time */
+  private again<T>(f: () => T): T { const d = new Set(this.done), s = new Map(this.same), k = new Map(this.known), r = f(); this.done = d; this.same = s; this.known = k; return r; }
   inputs(test: (key: string) => boolean): string[] { return [...this.used].filter(test).map(k => `${this.let} ${ident(k)} = ${this.D.input(k)};`); }
 
   /** one particle: load, loop over cells, store */
@@ -67,17 +78,21 @@ export class Printer {
       out.push(...this.D.base(i, r.pos.map(p => this.root(p))));
       AX.forEach((x, a) => out.push(js ? `const W${i}${x} = [${w[a].join(', ')}];` : `var W${i}${x} = array<f32, 3>(${w[a].join(', ')});`));
       r.outer.forEach((_, s) => out.push(`${M} r${i}_S${s} = ${zero};`));
-      const enter = (x: string) => [...(this.used.has(`r${i}.w${x}`) ? [`${L} r${i}_w${x} = W${i}${x}[${x}];`] : []), ...(this.used.has(`r${i}.o${x}`) ? [`${L} r${i}_o${x} = ${f(x)};`] : [])];
-      const xs = [...enter('x'), ...this.D.here(i), ...this.inputs(k => k.startsWith(`r${i}.g.`)), ...this.section(4 * i + 3), ...r.inner.map((v, k) => `i${i}_${k} += ${this.root(v)};`), ...r.adds.map(a => this.D.add(a.field, a.c, this.root(a.root)))];
-      // sections are printed from the inside out here, so take them in the order they are needed
-      const ys = [...enter('y'), ...this.section(4 * i + 2), ...r.inner.map((_, k) => `${M} i${i}_${k} = ${zero};`), loop('x'), ...on(xs), '}', ...r.mid.map((m, k) => `m${i}_${k} += ${this.times(m.times, `i${i}_${m.of}`)};`)];
-      const zs = [...enter('z'), ...this.section(4 * i + 1), ...r.mid.map((_, k) => `${M} m${i}_${k} = ${zero};`), loop('y'), ...on(ys), '}', ...r.outer.map((m, k) => `r${i}_S${k} += ${this.times(m.times, `m${i}_${m.of}`)};`)];
-      out.push(loop('z'), ...on(zs), '}', ...this.section(4 * (i + 1)));
+      // a loop over three cells along one axis: as a loop, or written out with the offset known
+      const around = (x: string, depth: number, body: () => string[]): string[] => {
+        const w = `r${i}.w${x}`, o = `r${i}.o${x}`;
+        if ((this.D.unroll ?? 0) < depth) return [loop(x), ...on([...(this.used.has(w) ? [`${L} r${i}_w${x} = W${i}${x}[${x}];`] : []), ...(this.used.has(o) ? [`${L} r${i}_o${x} = ${f(x)};`] : []), ...body()]), '}'];
+        return [0, 1, 2].flatMap(q => this.again(() => { this.known.set(w, `W${i}${x}[${q}]`); this.known.set(o, num(q, js)); return ['{', `  const ${x} = ${q};`, ...on(body()), '}']; }));
+      };
+      const xs = () => [...this.D.here(i), ...this.inputs(k => k.startsWith(`r${i}.g.`)), ...this.section(4 * i + 3), ...r.inner.map((v, k) => `i${i}_${k} += ${this.root(v)};`), ...r.adds.map(a => this.D.add(a.field, a.c, this.root(a.root)))];
+      const ys = () => [...this.section(4 * i + 2), ...r.inner.map((_, k) => `${M} i${i}_${k} = ${zero};`), ...around('x', 1, xs), ...r.mid.map((m, k) => `m${i}_${k} += ${this.times(m.times, `i${i}_${m.of}`)};`)];
+      const zs = () => [...this.section(4 * i + 1), ...r.mid.map((_, k) => `${M} m${i}_${k} = ${zero};`), ...around('y', 2, ys), ...r.outer.map((m, k) => `r${i}_S${k} += ${this.times(m.times, `m${i}_${m.of}`)};`)];
+      out.push(...around('z', 3, zs), ...this.section(4 * (i + 1)));
     });
     out.push(...store(this.n.writes.map(w => ({ field: w.field, c: w.c, value: this.root(w.root) }))));
     return out;
   }
-  times(root: number, x: string): string { const v = this.roots[root]; return isConst(v) && constOf(v) === 1 ? x : `${this.root(root)} * ${x}`; }
+  times(root: number, x: string): string { const v = this.root(root); return v === num(1, this.D.js) ? x : `${v} * ${x}`; }
   /** one cell. When every result is one constant under one condition, test it first and skip the rest */
   cell(store: (writes: { field: string; c: number; value: string }[]) => string[]): string[] {
     const head = this.inputs(k => k.startsWith('C.') || k.startsWith('cell')), w = this.n.writes.map(q => ({ ...q, v: this.roots[q.root] })), c0 = w[0].v.kind === 'select' ? (w[0].v as any).arg(0) : null;

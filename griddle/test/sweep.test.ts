@@ -41,11 +41,18 @@ const gpu = async (steps: number, born = new Uint32Array(n), schedule: Partial<S
 const apart = (a: ArrayLike<number>, b: ArrayLike<number>) => { let d = 0; for (let i = 0; i < a.length; i++) d = Math.max(d, Math.abs(a[i] - b[i])); return d; };
 const words = (a: Record<string, Float32Array>, b: Record<string, Float32Array>) => { let d = 0; for (const k of Object.keys(a)) { const x = new Uint32Array(a[k].buffer), y = new Uint32Array(b[k].buffer); for (let i = 0; i < x.length; i++) d += +(x[i] !== y[i]); } return d; };
 
-test('compiled for the GPU, the step follows the reference; twice gives the same bits, and so does reading cells directly', async t => {
-  const a = await gpu(STEPS), b = await gpu(STEPS), c = await gpu(STEPS, undefined, { read: 'direct' }), dx = apart(a.fields.x, want.x), dv = apart(a.fields.v, want.v);
-  t.diagnostic(`differs by ${dx.toExponential(1)} cells and ${dv.toExponential(1)} m/s; ${a.home} bins, ${a.active} active blocks`);
-  assert.ok(dx < 1e-3, `positions differ by ${dx}`); assert.ok(dv < 1e-3); assert.equal(a.lost, 0); assert.equal(a.full, false);
-  assert.equal(words(a.fields, b.fields), 0); assert.equal(words(a.fields, c.fields), 0);
+test('compiled for the GPU, the step follows the reference under every schedule, and one schedule always gives the same bits', async t => {
+  const r = new Map<string, Awaited<ReturnType<typeof gpu>>>();
+  for (const unroll of [0, 1, 2, 3]) for (const read of ['cache', 'direct'] as const) {
+    const g = await gpu(STEPS, undefined, { unroll, read }), dx = apart(g.fields.x, want.x), dv = apart(g.fields.v, want.v); r.set(`${unroll} ${read}`, g);
+    t.diagnostic(`${unroll} loops written out, ${read}: differs by ${dx.toExponential(1)} cells and ${dv.toExponential(1)} m/s`);
+    assert.ok(dx < 1e-3, `positions differ by ${dx}`); assert.ok(dv < 1e-3); assert.equal(g.lost, 0); assert.equal(g.full, false);
+  }
+  const same = (a: string, b: { fields: Record<string, Float32Array> }) => assert.equal(words(r.get(a)!.fields, b.fields), 0);
+  same('2 cache', await gpu(STEPS)); same('2 cache', await gpu(STEPS)); // the schedule the solver uses, twice
+  same('2 cache', await gpu(STEPS, undefined, { group: 64 }));            // sums have no order, so neither does the work
+  // equal arithmetic, other storage. (Loops written out differently are rounded differently: there only closeness holds)
+  same('0 cache', r.get('0 direct')!);
 });
 test('particles that appear in the middle of a cycle are felt from their first step', async t => {
   // one particle in three is there at the start, the others come one by one: the unfused steps on the CPU say what is right

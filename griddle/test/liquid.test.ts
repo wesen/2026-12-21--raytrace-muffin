@@ -5,16 +5,20 @@ import { load } from '../src/api/index.ts';
 import { nodeEngine } from '../src/node.ts';
 import { reference } from '../src/sim/reference.ts';
 import { PER_CELL } from '../src/sim/liquid.ts';
+import { LiquidRun } from '../src/sim/run.ts';
+import { Hand, readBuffer } from '../src/sim/hand.ts';
 
 const HEAD = 'import { scene, shape, liquid, matter, mm, cm, ml } from "griddle";\nimport { syrup, water } from "griddle/pantry";\n';
 const e = await nodeEngine(); e.resize(16, 16);
-async function run(body: string, frames: number) {
+// SOLVER=hand runs the same checks on the solver written by hand
+const BY = process.env.SOLVER === 'hand' ? 'hand' : 'compiled';
+async function run(body: string, frames: number, by: 'compiled' | 'hand' = BY) {
   e.run?.destroy(); e.run = null; // equal scenes would otherwise keep, and continue, the previous run
   await e.load(load('t', `${HEAD}export default scene("t", s => {\n${body}\n});`).build({}));
-  const r = e.run!; const start = r.plan.particles;
+  const pipe = (e as any).pipeline.bind(e), r = by === 'compiled' ? e.run! : await LiquidRun.create(e.dev, e.run!.plan, e.asm!, pipe, by); const start = r.plan.particles;
   for (let i = 0; i < frames; i++) r.advance();
-  const read = async (name: string) => { const b = (r as any).b[name] as GPUBuffer, m = e.dev.createBuffer({ size: b.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), c = e.dev.createCommandEncoder(); c.copyBufferToBuffer(b, 0, m, 0, b.size); e.dev.queue.submit([c.finish()]); await m.mapAsync(GPUMapMode.READ); const f = new Float32Array(m.getMappedRange().slice(0)); m.destroy(); return f; };
-  return { plan: r.plan, start, P: await read('P'), O: await read('O'), y: (f: Float32Array, i: number) => r.plan.lo[1] + f[i * 20 + 1] * r.plan.h };
+  const P = await r.solver.read(); if (r !== e.run) r.destroy();
+  return { plan: r.plan, start, P, y: (f: Float32Array, i: number) => r.plan.lo[1] + f[i * 20 + 1] * r.plan.h, solids: async () => { const h = await Hand.create(e.dev, r.plan, e.asm!, pipe), O = await readBuffer(e.dev, h.b.O); h.destroy(); return O; } };
 }
 const mean = (n: number, f: (i: number) => number) => { let s = 0; for (let i = 0; i < n; i++) s += f(i); return s / n; };
 
@@ -22,7 +26,7 @@ const DROP = 's.put("floor", shape.box(cm(4), mm(6), cm(4)).at(0, mm(-3), 0)); s
 
 test('the GPU follows the double-precision reference through an impact', async t => {
   const g = await run(DROP, 1), p = g.plan;
-  const c = reference({ dim: p.dim, h: p.h, dt: p.dt, g: 9.81, rho: p.rho, mu: p.mu, c2: p.c * p.c, tension: 0.0004 * p.rho * p.c * p.c, particles: g.start, obstacle: g.O }, p.perFrame);
+  const c = reference({ dim: p.dim, h: p.h, dt: p.dt, g: 9.81, rho: p.rho, mu: p.mu, c2: p.c * p.c, tension: 0.0004 * p.rho * p.c * p.c, particles: g.start, obstacle: await g.solids() }, p.perFrame);
   let worst = 0, moved = 0; for (let i = 0; i < p.n; i++) for (let k = 0; k < 3; k++) { worst = Math.max(worst, Math.abs(g.P[i * 20 + k] - c.x[i * 3 + k])); moved = Math.max(moved, Math.abs(c.x[i * 3 + k] - g.start[i * 20 + k])); }
   t.diagnostic(`${p.n} particles, ${p.perFrame} steps: moved up to ${moved.toFixed(2)} cells, differ by at most ${worst.toExponential(2)} cells`);
   assert.ok(moved > 1); assert.ok(worst < 0.02, `differs by ${worst} cells`);

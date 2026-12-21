@@ -14,7 +14,7 @@ import type { GridField, Nest } from './nest.ts';
 import { lanesOf } from './ir.ts';
 import type { StateSpec } from './front.ts';
 
-export interface Schedule { refresh: number; margin: number; read: 'cache' | 'direct'; group: number; fix: Record<string, number> }
+export interface Schedule { refresh: number; margin: number; read: 'cache' | 'direct'; group: number; /** how many of the loops over 27 cells are written out */ unroll: number; fix: Record<string, number> }
 export const HALO = 8, CELLS = 64;
 export interface Layout { row: Map<string, { row: number; c: number }>; rows: number; sum: Map<string, number>; plain: Map<string, number>; still: Map<string, number>; strides: { sum: number; plain: number; still: number }; lanes: Map<string, number> }
 export function layoutOf(state: StateSpec, grid: GridField[]): Layout {
@@ -29,9 +29,9 @@ export function layoutOf(state: StateSpec, grid: GridField[]): Layout {
 }
 const XYZW = 'xyzw';
 export const HEAD = (slots: number) => /* wgsl */ `
-struct Uni { dim: vec3u, n: u32, blocks: vec3u, pad: u32, s: array<vec4f, ${Math.max(1, Math.ceil(slots / 4))}>, }
+struct GridU { dim: vec3u, n: u32, blocks: vec3u, pad: u32, s: array<vec4f, ${Math.max(1, Math.ceil(slots / 4))}>, }
 struct Cycle { base: u32, live: u32, births: u32, id: u32, prev: u32, a: u32, b: u32, c: u32, }
-@group(0) @binding(0) var<uniform> U: Uni;
+@group(0) @binding(0) var<uniform> U: GridU;
 @group(0) @binding(1) var<uniform> CY: Cycle;
 fn blockIx(b: vec3u) -> u32 { return (b.z * U.blocks.y + b.y) * U.blocks.x + b.x; }
 fn blockAt(i: u32) -> vec3u { return vec3u(i % U.blocks.x, (i / U.blocks.x) % U.blocks.y, i / (U.blocks.x * U.blocks.y)); }
@@ -61,7 +61,7 @@ fn addr(l: vec3u) -> u32 { let s = NB[${nb}]; if (s == 0u) { return 0xffffffffu;
 export function particleShader(n: Nest, L: Layout, S: Schedule): string {
   const adds = n.rounds.flatMap(r => r.adds), fields = [...new Set(adds.map(a => a.field))], cached = new Map<V, string>();
   const D: Dialect = {
-    js: false, slot: slotText,
+    js: false, unroll: S.unroll, slot: slotText,
     input: key => { const m = /^P\.(.+)$/.exec(key); if (m) { const q = L.row.get(m[1])!; return `row${q.row}.${XYZW[q.c]}`; } const g = /\.g\.(\w+)\.(\d+)$/.exec(key)!; return S.read === 'cache' ? `C_${g[1]}[i * ${L.lanes.get(g[1])}u + ${g[2]}u]` : load(g[1], +g[2], 'a'); },
     base: (r, p) => [`let b${r} = vec3u(vec3i(floor(vec3f(${p.join(', ')}))) - 1 - org);`],
     here: r => [`let i = ((b${r}.z + u32(z)) * ${HALO}u + b${r}.y + u32(y)) * ${HALO}u + b${r}.x + u32(x);`, ...(S.read === 'direct' && n.rounds[r].reads.length ? [`let a = addr(b${r} + vec3u(vec3i(x, y, z)));`] : [])],
@@ -134,23 +134,30 @@ fn addr(c: vec3u) -> u32 { let s = TABLE[blockIx(c >> vec3u(2u))]; if (s == 0u) 
 /** a pass over the cells of the active blocks (or, for constant fields, of the blocks that are new) */
 export function cellShader(n: Nest, L: Layout, S: Schedule, solid?: string): string {
   const isStill = n.domain === 'still';
+  // the scene's distance is a big function: call it from one place, or it is compiled once per neighbour
+  const around: string[] = [], sample = (o: string) => { let i = around.indexOf(o); if (i < 0) i = around.push(o) - 1; return `solid[${i}]`; };
   const D: Dialect = {
     js: false, slot: slotText,
     input: key => {
       let m = /^cell\.(\d)$/.exec(key); if (m) return `f32(cell.${XYZW[+m[1]]})`;
       m = /^C\.(\w+)(?:@(.*))?\.(\d+)$/.exec(key)!; const [f, o, c] = [m[1], m[2]?.split(',').map(Number) ?? [0, 0, 0], +m[3]];
-      if (isStill) return `solidAt(vec3i(cell) + vec3i(${o.join(', ')}))`;
+      if (isStill) return sample(o.join(', '));
       if (o.some(q => q)) throw new Error(`reading neighbours of ${f}, which changes every step, is not implemented`);
-      if (L.sum.has(f)) return `f32(${n.clears.includes(f) ? `atomicExchange(&GA[a * ${L.strides.sum}u + ${L.sum.get(f)! + c}u], 0)` : `atomicLoad(&GA[a * ${L.strides.sum}u + ${L.sum.get(f)! + c}u])`}) * ${1 / 2 ** S.fix[f]}`;
+      if (L.sum.has(f)) return `f32(GA[a * ${L.strides.sum}u + ${L.sum.get(f)! + c}u]) * ${1 / 2 ** S.fix[f]}`;
       const k = L.plain.has(f) ? 'plain' : 'still'; return `${k === 'plain' ? 'GV' : 'GS'}[a * ${L.strides[k]}u + ${L[k].get(f)! + c}u]`;
     }, base: () => [], here: () => [], add: () => '',
   };
   const pr = new Printer(n, D), k = isStill ? 'still' : 'plain';
+  // one invocation per cell and nobody else at work on the grid: plain memory will do, and is much faster than atomics
+  const clear = n.clears.flatMap(f => Array.from({ length: L.lanes.get(f)! }, (_, c) => `GA[a * ${L.strides.sum}u + ${L.sum.get(f)! + c}u] = 0;`)).join(' ');
   const main = pr.cell(w => w.map(q => `${isStill ? 'GS' : 'GV'}[a * ${L.strides[k]}u + ${L[k].get(q.field)! + q.c}u] = ${q.value};`));
   const body = `${solid ?? ''}
 @compute @workgroup_size(4, 4, 4) fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) li: u32) {
-  let slot = ${isStill ? 'NEW' : 'LIST'}[wg.x]; let cell = blockAt(BLOCK[slot]) * 4u + lid; let a = slot * ${CELLS}u + li;
+  let slot = ${isStill ? 'NEW' : 'LIST'}[wg.x]; let cell = blockAt(BLOCK[slot]) * 4u + lid; let a = slot * ${CELLS}u + li;${around.length ? `
+  var at = array<vec3i, ${around.length}>(${around.map(o => `vec3i(${o})`).join(', ')}); var solid: array<f32, ${around.length}>;
+  for (var i = 0; i < ${around.length}; i++) { solid[i] = solidAt(vec3i(cell) + at[i]); }` : ''}
   ${main.join('\n  ')}
+  ${clear}
 }`;
-  return `// ${n.label}\n${HEAD(n.slots.length)}${declare(body)}${/\bnoised\(|\bcell3\(/.test(body.replace(solid ?? '', '')) && !solid ? NOISE_WGSL : ''}${body}\n`;
+  return `// ${n.label}\n${HEAD(n.slots.length)}${declare(body).replace('array<atomic<i32>>', 'array<i32>')}${/\bnoised\(|\bcell3\(/.test(body.replace(solid ?? '', '')) && !solid ? NOISE_WGSL : ''}${body}\n`;
 }

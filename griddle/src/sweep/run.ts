@@ -83,7 +83,7 @@ const PACK = (L: Layout) => `${HEAD(0)}struct Out { step: u32, dt: f32, a: u32, 
   if (id.x >= U.n) { return; } let q = N[id.x]; Q[q.y] = vec4f(P[id.x * ${L.rows}u].xyz, select(-1.0, f32(O.step - q.x) * O.dt, q.x <= O.step));
 }`;
 
-export const SCHEDULE: Schedule = { refresh: 8, margin: 1, read: 'cache', group: 64, fix: {} };
+export const SCHEDULE: Schedule = { refresh: 8, margin: 1, read: 'cache', group: 128, unroll: 2, fix: {} };
 export class Sim {
   dev: GPUDevice; low: Lowered; L: Layout; S: Schedule; given: SimGiven; state: StateSpec; cap: number; blocks: [number, number, number];
   b: Record<string, GPUBuffer> = {}; step = 0; live = 0; cycles = 0; code: Record<string, string> = {}; private born: Uint32Array; private cur = 0;
@@ -101,7 +101,7 @@ export class Sim {
     const made = new Map<string, Promise<GPUComputePipeline>>(); await Promise.all(Object.entries(s.code).map(async ([k, c]) => { const key = c.replace(/^\/\/.*\n/, ''); let p = made.get(key); if (!p) made.set(key, (p = pipe(c, k))); s.pipes[k] = await p; }));
     s.setup(params); return s;
   }
-  private buf(name: string, size: number, usage = GPUBufferUsage.STORAGE): GPUBuffer { return (this.b[name] = this.dev.createBuffer({ label: name, size: Math.max(16, Math.ceil(size / 16) * 16), usage: usage | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })); }
+  private buf(name: string, size: number, usage: number = GPUBufferUsage.STORAGE): GPUBuffer { return (this.b[name] = this.dev.createBuffer({ label: name, size: Math.max(16, Math.ceil(size / 16) * 16), usage: usage | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })); }
   private setup(params: Param[]): void {
     const { L, given: g, blocks, cap } = this, q = this.dev.queue, B = blocks[0] * blocks[1] * blocks[2], n = g.n;
     const order = Uint32Array.from({ length: n }, (_, i) => i).sort((a, b) => g.born[a] - g.born[b] || a - b), P = new Float32Array(n * L.rows * 4), N = new Uint32Array(n * 2);

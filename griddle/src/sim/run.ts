@@ -1,12 +1,13 @@
 // run.ts — one pour: works out the domain, the time step and every particle's birth from a SceneData, then advances the
-// solver a film frame at a time and keeps each frame, so scrubbing back costs nothing.
+// solver (compiled.ts) a film frame at a time and keeps each frame, so scrubbing back costs nothing.
 import type { SceneData } from '../api/scene.ts';
 import type { LiquidImpl } from '../api/liquid.ts';
 import type { Assembled } from '../render/assemble.ts';
 import type { Problem } from '../problem.ts';
-import { FIELD, STRUCTS } from '../render/kernel.ts';
 import { hash } from '../lang/program.ts';
-import { PACK, PER_CELL, REFRESH, SIM, SURFACE } from './liquid.ts';
+import { PER_CELL, SURFACE } from './liquid.ts';
+import { Compiled } from './compiled.ts';
+import { Hand } from './hand.ts';
 import { rng } from '../api/random.ts';
 
 export const FPS = 24;
@@ -60,7 +61,7 @@ export function plan(d: SceneData, a: Assembled): Plan | null {
   const n = out.length / 20;
   if (!n) problems.push({ code: 'dry', severity: 'warning', message: `${name} never pours: give it pour(…) or fill(…)` });
   if (n >= MAX_PARTICLES) problems.push({ code: 'many-particles', severity: 'warning', message: `${name}: stopped pouring at ${MAX_PARTICLES} particles` });
-  const particles = new Float32Array(out.length ? out : 20);
+  const particles = out.length ? new Float32Array(out) : new Float32Array(20);
   const key = hash([dim, org, h, dt, mu, rho, c, frames, n].join() + '|' + a.obstacles.map(s => `${s._compiled().sdf.program.id}:${Array.from(s._compiled().sdf.data).join()}:${s.pos.join()}:${s.rot.join()}`).join('|') + '|' + sum(particles));
   return { key, dim: dim as any, lo: org, hi: org.map((x, i) => x + dim[i] * h), h, dt, perFrame, frames, particles, n, mu, rho, c, vmax, problems };
 }
@@ -69,89 +70,37 @@ const sum = (f: Float32Array) => { let a = 0; const u = new Uint32Array(f.buffer
 const cross = (a: number[], b: number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const norm = (a: number[]) => { const l = Math.hypot(...a); return a.map(x => x / l); };
 
-const OBSTACLES = (field: string) => STRUCTS + /* wgsl */ `
-struct ObU { dim: vec3u, n: u32, lo: vec3f, h: f32, }
-@group(0) @binding(0) var<uniform> U: ObU;
-@group(0) @binding(1) var<storage, read> S: array<f32>;
-@group(0) @binding(2) var<storage, read> OBJ: array<Obj>;
-@group(0) @binding(3) var<storage, read_write> O: array<f32>;
-` + field + FIELD + /* wgsl */ `
-@compute @workgroup_size(4, 4, 4) fn main(@builtin(global_invocation_id) id: vec3u) {
-  if (any(id >= U.dim)) { return; } let p = U.lo + (vec3f(id) + 0.5) * U.h; var d = 1e3;
-  for (var i = 0u; i < U.n; i++) { let ob = OBJ[i]; let far = length(max(max(ob.lo.xyz - p, p - ob.hi.xyz), vec3f(0.0))); if (far > 4.0 * U.h) { d = min(d, far); continue; } d = min(d, sdfD(ob.ix.x, toLocal(ob, p), ob.ix.y)); }
-  O[(id.z * U.dim.y + id.y) * U.dim.x + id.x] = d;
-}`;
-
 type Pipe = GPUComputePipeline;
+export type MakePipe = (code: string, label: string) => Promise<Pipe>;
+/** what moves the particles. Both solvers take the same plan and leave the same particles, up to rounding */
+export interface Solver { /** advance one film frame */ frame(): void; /** positions in cells, and ages or -1, in the plan's order */ pack(into: GPUBuffer): void; /** for tests: 20 numbers a particle, laid out as in the plan */ read(): Promise<Float32Array>; destroy(): void }
 export class LiquidRun {
-  plan: Plan; dev: GPUDevice; done = 0; frames: GPUBuffer[] = []; tex: GPUTexture; surfDim: [number, number, number]; surfH: number; hi: number[]; fine: number; shown = -1;
-  private pipes: Record<string, Pipe>; private b: Record<string, GPUBuffer> = {}; private groups: Record<string, GPUBindGroup> = {};
-  private constructor(dev: GPUDevice, p: Plan, pipes: Record<string, Pipe>) {
-    this.dev = dev; this.plan = p; this.pipes = pipes;
+  plan: Plan; dev: GPUDevice; done = 0; frames: GPUBuffer[] = []; tex: GPUTexture; surfDim: [number, number, number]; surfH: number; hi: number[]; fine: number; shown = -1; solver: Solver;
+  private pipes: Record<string, Pipe>; private b: Record<string, GPUBuffer> = {};
+  private constructor(dev: GPUDevice, p: Plan, pipes: Record<string, Pipe>, solver: Solver) {
+    this.dev = dev; this.plan = p; this.pipes = pipes; this.solver = solver;
     // a finer grid for the surface than for the motion, if there is room: a stream is often under two solver cells wide
     this.fine = p.dim[0] * p.dim[1] * p.dim[2] * 3.375 < 9e6 ? 1.5 : 1; this.surfDim = p.dim.map(x => Math.ceil(x * this.fine)) as any; this.surfH = p.h / this.fine; this.hi = p.lo.map((x, i) => x + this.surfDim[i] * this.surfH);
     this.tex = dev.createTexture({ size: this.surfDim, dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
-  }
-  static async create(dev: GPUDevice, p: Plan, a: Assembled, pipe: (code: string, label: string) => Promise<Pipe>): Promise<LiquidRun> {
-    const names = [...Object.entries(SIM), ['pack', PACK], ['surf-splat', SURFACE.splat], ['surf-field', SURFACE.field], ['surf-relax', SURFACE.relax], ['surf-store', SURFACE.store], ['obstacles', OBSTACLES(a.field)]] as [string, string][];
-    const made = await Promise.all(names.map(([n, c]) => pipe(c, n)));
-    const r = new LiquidRun(dev, p, Object.fromEntries(names.map(([n], i) => [n, made[i]])));
-    r.setup(a); return r;
-  }
-  private buf(name: string, size: number, usage = GPUBufferUsage.STORAGE): GPUBuffer { return (this.b[name] = this.dev.createBuffer({ label: name, size: Math.max(16, Math.ceil(size / 16) * 16), usage: usage | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })); }
-  private bind(pipe: string, ...e: (GPUBuffer | GPUTextureView)[]): GPUBindGroup { return this.dev.createBindGroup({ layout: this.pipes[pipe].getBindGroupLayout(0), entries: e.map((r, i) => ({ binding: i, resource: 'size' in r ? { buffer: r as GPUBuffer } : (r as GPUTextureView) })).filter((_, i) => e[i] !== (null as any)) }); }
-  private setup(a: Assembled): void {
-    const p = this.plan, N = p.dim[0] * p.dim[1] * p.dim[2], q = this.dev.queue;
-    const u = new ArrayBuffer(64), F = new Float32Array(u), W = new Uint32Array(u);
-    W.set([...p.dim, p.n]); F.set([...p.lo, p.h, p.dt, G, p.rho, p.mu, p.c * p.c], 4); W[13] = p.perFrame; F[14] = 0.02 * p.rho * p.c * p.c * 0.02; // F[13] is steps, F[14] tension
-    const U = this.buf('U', 64, GPUBufferUsage.UNIFORM); q.writeBuffer(U, 0, u);
-    const P = this.buf('P', p.particles.byteLength); q.writeBuffer(P, 0, p.particles as any);
-    const g = this.buf('G', N * 16), V = this.buf('V', N * 16), O = this.buf('O', N * 4), K = this.buf('K', 16), Q = this.buf('Q', Math.max(1, p.n) * 16);
-    const blocks = p.dim.map(x => Math.ceil(x / 4)).reduce((x, y) => x * y), LIST = this.buf('LIST', blocks * 4), FLAG = this.buf('FLAG', blocks * 4), ARGS = this.buf('ARGS', 16, GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT), ZERO = this.buf('ZERO', 16);
-    if (blocks > 65535) throw new Error('the solver grid has too many blocks for one dispatch'); q.writeBuffer(ZERO, 0, new Uint32Array([0, 1, 1, 0]));
-    const all: [GPUBuffer, number][] = [[U, 0], [P, 1], [g, 2], [V, 3], [O, 4], [K, 5], [Q, 6], [LIST, 7], [FLAG, 8], [ARGS, 9]];
-    const uses: Record<string, number[]> = { splat: [0, 1, 2, 5], push: [0, 1, 2, 4, 5], grid: [0, 2, 3, 4, 7], mark: [0, 1, 5, 8], collect: [0, 7, 8, 9], gather: [0, 1, 3, 5], tick: [5], pack: [0, 1, 5, 6] };
-    for (const [k, ix] of Object.entries(uses)) this.groups[k] = this.dev.createBindGroup({ layout: this.pipes[k].getBindGroupLayout(0), entries: ix.map(i => ({ binding: i, resource: { buffer: all[i][0] } })) });
-    // solids → distance grid
-    const ou = new ArrayBuffer(32); new Uint32Array(ou).set([...p.dim, a.nObjects]); new Float32Array(ou).set([...p.lo, p.h], 4);
-    const OU = this.buf('OU', 32, GPUBufferUsage.UNIFORM), S = this.buf('S', a.slots.byteLength), OB = this.buf('OB', a.objects.byteLength);
-    q.writeBuffer(OU, 0, ou); q.writeBuffer(S, 0, a.slots as any); q.writeBuffer(OB, 0, a.objects);
-    const enc = this.dev.createCommandEncoder(), c = enc.beginComputePass();
-    c.setPipeline(this.pipes.obstacles); c.setBindGroup(0, this.bind('obstacles', OU, S, OB, O)); c.dispatchWorkgroups(...this.cells4()); c.end(); q.submit([enc.finish()]);
-    // surface
     const M = this.surfDim[0] * this.surfDim[1] * this.surfDim[2]; this.buf('A', M * 20); this.buf('D0', M * 8); this.buf('D1', M * 8);
-    for (const [k, step] of [['SU0', 0], ['SU1', 1]] as const) { const su = new ArrayBuffer(32); new Uint32Array(su).set([...this.surfDim, p.n]); new Float32Array(su).set([this.fine, 0.72 * this.fine, this.surfH, step], 4); q.writeBuffer(this.buf(k, 32, GPUBufferUsage.UNIFORM), 0, su); }
+    for (const [k, step] of [['SU0', 0], ['SU1', 1]] as const) { const su = new ArrayBuffer(32); new Uint32Array(su).set([...this.surfDim, p.n]); new Float32Array(su).set([this.fine, 0.72 * this.fine, this.surfH, step], 4); dev.queue.writeBuffer(this.buf(k, 32, GPUBufferUsage.UNIFORM), 0, su); }
   }
-  private cells4(): [number, number, number] { return this.plan.dim.map(x => Math.ceil(x / 4)) as any; }
+  /** `by`: the solver compiled from src/sweep/mpm.ts, or the one written by hand that it is checked against */
+  static async create(dev: GPUDevice, p: Plan, a: Assembled, pipe: MakePipe, by: 'compiled' | 'hand' = 'compiled'): Promise<LiquidRun> {
+    const names = [['surf-splat', SURFACE.splat], ['surf-field', SURFACE.field], ['surf-relax', SURFACE.relax], ['surf-store', SURFACE.store]] as [string, string][];
+    const [solver, ...made] = await Promise.all([by === 'hand' ? Hand.create(dev, p, a, pipe) : Compiled.create(dev, p, a, pipe), ...names.map(([n, c]) => pipe(c, n))] as [Promise<Solver>, ...Promise<Pipe>[]]);
+    return new LiquidRun(dev, p, Object.fromEntries(names.map(([n], i) => [n, made[i]])), solver);
+  }
+  private buf(name: string, size: number, usage: number = GPUBufferUsage.STORAGE): GPUBuffer { return (this.b[name] = this.dev.createBuffer({ label: name, size: Math.max(16, Math.ceil(size / 16) * 16), usage: usage | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })); }
+  private bind(pipe: string, ...e: (GPUBuffer | GPUTextureView)[]): GPUBindGroup { return this.dev.createBindGroup({ layout: this.pipes[pipe].getBindGroupLayout(0), entries: e.map((r, i) => ({ binding: i, resource: 'size' in r ? { buffer: r as GPUBuffer } : (r as GPUTextureView) })) }); }
   get total(): number { return this.plan.frames; }
   /** simulate the next film frame */
   advance(): void {
     if (this.done >= this.plan.frames) return;
-    const p = this.plan, end = (this.done + 1) * p.perFrame;
-    let live = p.n; // particles are in birth order within each source, so only a prefix can matter when there is one source
-    if (this.sorted) { live = 0; let a = 0, b = p.n; while (a < b) { const m = (a + b) >> 1; if (p.particles[m * 20 + 3] < end) a = m + 1; else b = m; } live = a; }
-    const wg = Math.max(1, Math.ceil(live / 64)), blocks = Math.ceil(p.dim.map(x => Math.ceil(x / 4)).reduce((x, y) => x * y) / 64), chunk = 6 * REFRESH;
-    for (let s = 0; s < p.perFrame; s += chunk) {
-      const enc = this.dev.createCommandEncoder(); let c!: GPUComputePassEncoder, open = false;
-      for (let k = s; k < Math.min(p.perFrame, s + chunk); k++) {
-        if ((k - s) % REFRESH === 0) {
-          if (open) c.end(); enc.copyBufferToBuffer(this.b.ZERO, 0, this.b.ARGS, 0, 16); c = enc.beginComputePass(); open = true;
-          c.setPipeline(this.pipes.mark); c.setBindGroup(0, this.groups.mark); c.dispatchWorkgroups(wg);
-          c.setPipeline(this.pipes.collect); c.setBindGroup(0, this.groups.collect); c.dispatchWorkgroups(blocks);
-        }
-        for (const name of ['splat', 'push'] as const) { c.setPipeline(this.pipes[name]); c.setBindGroup(0, this.groups[name]); c.dispatchWorkgroups(wg); }
-        c.setPipeline(this.pipes.grid); c.setBindGroup(0, this.groups.grid); c.dispatchWorkgroupsIndirect(this.b.ARGS, 0);
-        c.setPipeline(this.pipes.gather); c.setBindGroup(0, this.groups.gather); c.dispatchWorkgroups(wg);
-        c.setPipeline(this.pipes.tick); c.setBindGroup(0, this.groups.tick); c.dispatchWorkgroups(1);
-      }
-      c.end(); this.dev.queue.submit([enc.finish()]);
-    }
-    const f = this.dev.createBuffer({ size: this.b.Q.size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
-    const enc = this.dev.createCommandEncoder(), c = enc.beginComputePass(); c.setPipeline(this.pipes.pack); c.setBindGroup(0, this.groups.pack); c.dispatchWorkgroups(Math.max(1, Math.ceil(p.n / 64))); c.end();
-    enc.copyBufferToBuffer(this.b.Q, 0, f, 0, f.size); this.dev.queue.submit([enc.finish()]);
-    this.frames.push(f); this.done++;
+    this.solver.frame();
+    const f = this.dev.createBuffer({ size: Math.max(1, this.plan.n) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+    this.solver.pack(f); this.frames.push(f); this.done++;
   }
-  private get sorted(): boolean { return (this._s ??= (() => { const a = this.plan.particles; for (let i = 23; i < a.length; i += 20) if (a[i] < a[i - 20]) return false; return true; })()); } private _s?: boolean;
   /** build the surface of a simulated frame into the texture the tracer reads */
   show(frame: number): boolean {
     const f = Math.min(frame, this.done - 1); if (f < 0 || f === this.shown) return false;
@@ -164,5 +113,5 @@ export class LiquidRun {
     go('surf-store', [b.SU0, b.D0, this.tex.createView()], cells);
     c.end(); this.dev.queue.submit([enc.finish()]); this.shown = f; return true;
   }
-  destroy(): void { Object.values(this.b).forEach(x => x.destroy()); this.frames.forEach(x => x.destroy()); this.tex.destroy(); }
+  destroy(): void { this.solver.destroy(); Object.values(this.b).forEach(x => x.destroy()); this.frames.forEach(x => x.destroy()); this.tex.destroy(); }
 }

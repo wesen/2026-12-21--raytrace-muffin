@@ -1,10 +1,10 @@
 // sweep-compare.ts — the compiled solver against the hand-written one on a scene: the same start, a film frame each in turn.
 // node scripts/sweep-compare.ts <scene.js> <last frame> [schedule json]
-import { LiquidRun } from '../src/sim/run.ts'; import { FORGET, PER_CELL } from '../src/sim/liquid.ts';
+import { Hand } from '../src/sim/hand.ts'; import { FORGET, PER_CELL } from '../src/sim/liquid.ts';
 import { sweep } from '../src/sweep/front.ts'; import { MPM, MPM_STATE } from '../src/sweep/mpm.ts'; import { lower } from '../src/sweep/nest.ts'; import { Sim, solidGrid } from '../src/sweep/run.ts';
 import { device, med, pipes, profile, read, sceneOf } from './sweep-dev.ts';
 const dev = await device(), pipe = pipes(dev), { a, p } = sceneOf(process.argv[2]), last = +process.argv[3], schedule = JSON.parse(process.argv[4] ?? '{}');
-const hand = await LiquidRun.create(dev, p, a, pipe), O = new Float32Array(await read(dev, (hand as any).b.O)), n = p.n;
+const hand = await Hand.create(dev, p, a, pipe), O = new Float32Array(await read(dev, (hand as any).b.O)), n = p.n;
 const X = new Float32Array(n * 3), V = new Float32Array(n * 3), born = new Uint32Array(n); for (let i = 0; i < n; i++) { born[i] = p.particles[i * 20 + 3]; for (let k = 0; k < 3; k++) { X[i * 3 + k] = p.particles[i * 20 + k]; V[i * 3 + k] = p.particles[i * 20 + 4 + k]; } }
 const t0 = performance.now(), s = sweep(MPM_STATE, p.h, q => MPM.step(q, { h: p.h, dt: p.dt, g: 9.81, nu: p.mu / p.rho, c2: p.c * p.c, tension: 0.0004 * p.c * p.c, forget: FORGET, limit: 0.12, full: PER_CELL, dim: p.dim })), l = lower(s), t1 = performance.now();
 const sim = await Sim.create(dev, pipe, l, MPM_STATE, s.params, { dim: p.dim, n, init: { x: X, v: V }, born, solid: solidGrid(dev, p.dim, O) }, schedule);
@@ -12,7 +12,7 @@ console.log(`compiled in ${(t1 - t0).toFixed(0)} ms, shaders in ${(performance.n
 const wait = () => dev.queue.onSubmittedWorkDone(), clock = async (f: () => void) => { const t = performance.now(); f(); await wait(); return performance.now() - t; };
 await wait();
 for (let f = 1; f <= last; f++) {
-  const both = f % 2 ? [await clock(() => hand.advance()), await clock(() => sim.advance(p.perFrame))] : [await clock(() => sim.advance(p.perFrame)), await clock(() => hand.advance())].reverse();
+  const both = f % 2 ? [await clock(() => hand.frame()), await clock(() => sim.advance(p.perFrame))] : [await clock(() => sim.advance(p.perFrame)), await clock(() => hand.frame())].reverse();
   if (f > 4 && f % Math.ceil(last / 6) && f !== last) continue;
   const g = await sim.read(), P = new Float32Array(await read(dev, (hand as any).b.P)), d: number[] = []; let mh = [0, 0, 0], mc = [0, 0, 0], live = 0;
   for (let i = 0; i < n; i++) if (born[i] < f * p.perFrame) { live++; d.push(Math.hypot(...[0, 1, 2].map(k => g.fields.x[i * 3 + k] - P[i * 20 + k]))); for (let k = 0; k < 3; k++) { mh[k] += P[i * 20 + k]; mc[k] += g.fields.x[i * 3 + k]; } }
