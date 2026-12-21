@@ -7,7 +7,7 @@ import type { Problem } from '../problem.ts';
 import { hash } from '../lang/program.ts';
 import { PER_CELL } from './liquid.ts';
 import { Surface } from './surface.ts';
-import { Compiled } from './compiled.ts';
+import { Compiled, sceneSolid } from './compiled.ts';
 import { Hand } from './hand.ts';
 import { describe, strongest, viscosities } from './physics.ts';
 import type { Physics } from './physics.ts';
@@ -51,9 +51,11 @@ export function plan(d: SceneData, a: Assembled, given?: Physics): Plan | null {
   // ---- the particles, each with the step it is born on
   const out: number[] = [], vol = h ** 3 / PER_CELL, r = rng(4242), total = seconds;
   const push = (p: number[], birth: number, v: number[]) => { out.push((p[0] - org[0]) / h, (p[1] - org[1]) / h, (p[2] - org[2]) / h, birth, v[0], v[1], v[2], 0, ...new Array(12).fill(0)); };
+  // what is filled in where a solid is would be thrown out at great speed: leave it out
+  let left = 0, asked = 0; const blocked = (x: number, y: number, z: number) => a.obstacles.some(o => { const b = o.box; return x > b[0][0] && y > b[0][1] && z > b[0][2] && x < b[1][0] && y < b[1][1] && z < b[1][2] && o._dist(x, y, z) < 0; });
   for (const q of L.fills) {
     const b = q.shape.box, s = h / 2;
-    for (let x = b[0][0] + s / 2; x < b[1][0]; x += s) for (let y = b[0][1] + s / 2; y < b[1][1]; y += s) for (let z = b[0][2] + s / 2; z < b[1][2]; z += s) if (q.shape._dist(x, y, z) < -0.1 * h) push([x + r.pm(s * 0.2), y + r.pm(s * 0.2), z + r.pm(s * 0.2)], 0, q.v);
+    for (let x = b[0][0] + s / 2; x < b[1][0]; x += s) for (let y = b[0][1] + s / 2; y < b[1][1]; y += s) for (let z = b[0][2] + s / 2; z < b[1][2]; z += s) if (q.shape._dist(x, y, z) < -0.1 * h) { const at = [x + r.pm(s * 0.2), y + r.pm(s * 0.2), z + r.pm(s * 0.2)]; asked++; if (blocked(at[0], at[1], at[2])) left++; else push(at, 0, q.v); }
   }
   for (const j of L.jets) {
     if (j.d < 1.2 * h) problems.push({ code: 'thin-stream', severity: 'warning', message: `${name}: the stream is ${mm(j.d)} wide and the solver's cells are ${mm(h)}, so it will break into beads`, hint: `use detail(mm(${((j.d / 2) * 1000).toFixed(2)})) or a nozzle of ${mm(h * 1.6)}` });
@@ -69,6 +71,7 @@ export function plan(d: SceneData, a: Assembled, given?: Physics): Plan | null {
     }
   }
   const n = out.length / 20;
+  if (left > asked / 2) problems.push({ code: 'fill-in-solid', severity: 'warning', message: `${name}: ${Math.round((100 * left) / asked)}% of what fill() asks for lies inside solids and is left out`, hint: 'move the shape given to fill(), or make it larger' });
   if (!n) problems.push({ code: 'dry', severity: 'warning', message: `${name} never pours: give it pour(…) or fill(…)` });
   if (n >= MAX_PARTICLES) problems.push({ code: 'many-particles', severity: 'warning', message: `${name}: stopped pouring at ${MAX_PARTICLES} particles` });
   const particles = out.length ? new Float32Array(out) : new Float32Array(20);
@@ -91,7 +94,7 @@ export class LiquidRun {
   }
   /** `by`: the solver compiled from src/sweep/mpm.ts, or the one written by hand that it is checked against */
   static async create(dev: GPUDevice, p: Plan, a: Assembled, pipe: MakePipe, by: 'compiled' | 'hand' = 'compiled'): Promise<LiquidRun> {
-    const [solver, surface] = await Promise.all([by === 'hand' ? Hand.create(dev, p, a, pipe) : Compiled.create(dev, p, a, pipe), Surface.create(dev, p.dim, p.h, p.n, pipe)]);
+    const [solver, surface] = await Promise.all([by === 'hand' ? Hand.create(dev, p, a, pipe) : Compiled.create(dev, p, a, pipe), Surface.create(dev, p.dim, p.h, p.n, pipe, { solid: cell => sceneSolid(dev, { ...p, h: cell }, a) })]);
     return new LiquidRun(dev, p, solver, surface);
   }
   get total(): number { return this.plan.frames; }

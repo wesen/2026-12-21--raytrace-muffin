@@ -116,64 +116,6 @@ export const SIM = {
   tick: COMMON + `@compute @workgroup_size(1) fn main() { K[0] += 1u; }`,
 };
 
-// ---------------------------------------------------------------- particles → a surface
-// Zhu and Bridson's surface: at each grid point, the distance to the weighted average of nearby particle positions, less a
-// radius. Then a few sweeps spread true distances outwards, so rays may take long steps through empty air.
-export const SURF_STRUCT = /* wgsl */ `
-struct SurfU { dim: vec3u, n: u32, scale: f32, radius: f32, h: f32, step: f32, }
-@group(0) @binding(0) var<uniform> U: SurfU;
-fn cellIx(c: vec3u) -> u32 { return (c.z * U.dim.y + c.y) * U.dim.x + c.x; }
-`;
-export const SURFACE = {
-  splat: SURF_STRUCT + /* wgsl */ `
-@group(0) @binding(1) var<storage, read> P: array<vec4f>;                 // position in solver cells, age (or -1)
-@group(0) @binding(2) var<storage, read_write> A: array<atomic<i32>>;     // weighted offset x, y, z, weight, weighted age
-@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= U.n) { return; } let p = P[id.x]; if (p.w < 0.0) { return; }
-  let x = p.xyz * U.scale; let base = vec3i(floor(x));
-  let R = i32(ceil(2.2361 * U.scale)); let far2 = 5.0 * U.scale * U.scale;
-  for (var a = -R; a <= R; a++) { for (var b = -R; b <= R; b++) { for (var c = -R; c <= R; c++) {
-    let q = base + vec3i(a, b, c); if (any(q < vec3i(0)) || any(q >= vec3i(U.dim))) { continue; }
-    let d = x - vec3f(q) - 0.5; let r2 = dot(d, d) / far2; if (r2 >= 1.0) { continue; }
-    let w = (1.0 - r2) * (1.0 - r2) * (1.0 - r2); let i = cellIx(vec3u(q)) * 5u; let k = vec4i(vec4f(d * w, w) * 65536.0);
-    atomicAdd(&A[i], k.x); atomicAdd(&A[i + 1u], k.y); atomicAdd(&A[i + 2u], k.z); atomicAdd(&A[i + 3u], k.w); atomicAdd(&A[i + 4u], i32(w * min(p.w, 60.0) * 256.0));
-  } } }
-}`,
-  field: SURF_STRUCT + /* wgsl */ `
-@group(0) @binding(1) var<storage, read_write> A: array<atomic<i32>>;
-@group(0) @binding(2) var<storage, read_write> D: array<vec2f>;
-@compute @workgroup_size(4, 4, 4) fn main(@builtin(global_invocation_id) id: vec3u) {
-  if (any(id >= U.dim)) { return; } let i = cellIx(id); let k = i * 5u;
-  let w = f32(atomicExchange(&A[k + 3u], 0)); let o = vec3f(f32(atomicExchange(&A[k], 0)), f32(atomicExchange(&A[k + 1u], 0)), f32(atomicExchange(&A[k + 2u], 0))); let ag = f32(atomicExchange(&A[k + 4u], 0)) * 256.0;
-  if (w < 65536.0 * 0.004) { D[i] = vec2f(8.0, 0.0); return; }
-  // few particles: the average jumps about, so let the radius shrink with the weight
-  let thin = smoothstep(0.0, 1.2, w / 65536.0);
-  D[i] = vec2f(length(o / w) - U.radius * mix(0.55, 1.0, thin), ag / w);
-}`,
-  // blur (step 0) and spreading of distances (step > 0) share one shape: read A, write B
-  relax: SURF_STRUCT + /* wgsl */ `
-@group(0) @binding(1) var<storage, read> A: array<vec2f>;
-@group(0) @binding(2) var<storage, read_write> B: array<vec2f>;
-@compute @workgroup_size(4, 4, 4) fn main(@builtin(global_invocation_id) id: vec3u) {
-  if (any(id >= U.dim)) { return; } let i = cellIx(id); let me = A[i]; let x = vec3i(id); let hi = vec3i(U.dim) - 1;
-  if (U.step < 0.5) {
-    if (me.x > 2.5) { B[i] = me; return; }
-    var s = 0.0; var W = 0.0;
-    for (var a = -1; a <= 1; a++) { for (var b = -1; b <= 1; b++) { for (var c = -1; c <= 1; c++) { let q = x + vec3i(a, b, c); if (any(q < vec3i(0)) || any(q > hi)) { continue; } let w = 1.0 / f32(1 << u32(abs(a) + abs(b) + abs(c))); s += w * min(A[cellIx(vec3u(q))].x, 1.5); W += w; } } }
-    B[i] = vec2f(min(s / W, me.x + 0.12), me.y); return; // smooths dents, but may not erase a thin stream
-  }
-  if (me.x < 1.0) { B[i] = me; return; }
-  var r = 8.0; var ag = me.y;
-  for (var a = -1; a <= 1; a++) { for (var b = -1; b <= 1; b++) { for (var c = -1; c <= 1; c++) { let q = x + vec3i(a, b, c); if (any(q < vec3i(0)) || any(q > hi) || (a == 0 && b == 0 && c == 0)) { continue; } let v = A[cellIx(vec3u(q))]; let d = v.x + 0.9 * length(vec3f(f32(a), f32(b), f32(c))); if (d < r) { r = d; if (v.y > 0.0) { ag = v.y; } } } } }
-  B[i] = vec2f(min(r, max(me.x, r)), ag);
-}`,
-  store: SURF_STRUCT + /* wgsl */ `
-@group(0) @binding(1) var<storage, read> A: array<vec2f>;
-@group(0) @binding(2) var T: texture_storage_3d<rgba16float, write>;
-@compute @workgroup_size(4, 4, 4) fn main(@builtin(global_invocation_id) id: vec3u) {
-  if (any(id >= U.dim)) { return; } let v = A[cellIx(id)]; textureStore(T, id, vec4f(v.x * U.h, v.y, 0.0, 0.0));
-}`,
-};
 /** particle positions packed for drawing and for the frame cache */
 export const PACK = COMMON + /* wgsl */ `
 @group(0) @binding(6) var<storage, read_write> Q: array<vec4f>;

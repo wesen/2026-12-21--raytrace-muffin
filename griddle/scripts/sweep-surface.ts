@@ -1,9 +1,9 @@
 // sweep-surface.ts — time to build the surface, visiting every cell and only those near the liquid, in turn.
 // node scripts/sweep-surface.ts <scene.js>:<film frame> ...
-import { LiquidRun } from '../src/sim/run.ts'; import { Surface } from '../src/sim/surface.ts'; import { device, med, pipes, profile, read, sceneOf } from './sweep-dev.ts';
+import { LiquidRun } from '../src/sim/run.ts'; import { Surface } from '../src/sim/surface.ts'; import { sceneSolid } from '../src/sim/compiled.ts'; import { device, med, pipes, profile, read, sceneOf } from './sweep-dev.ts';
 const dev = await device(), pipe = pipes(dev);
 for (const [file, F] of process.argv.slice(2).map(x => x.split(':')).map(([a, b]) => [a, +b] as const)) {
-  const { a, p } = sceneOf(file), r = await LiquidRun.create(dev, p, a, pipe), all = await Surface.create(dev, p.dim, p.h, p.n, pipe, true); for (let f = 0; f < F; f++) { r.advance(); if (f % 4 === 3) await dev.queue.onSubmittedWorkDone(); }
+  const { a, p } = sceneOf(file), r = await LiquidRun.create(dev, p, a, pipe), all = await Surface.create(dev, p.dim, p.h, p.n, pipe, { dense: true, solid: cell => sceneSolid(dev, { ...p, h: cell }, a) }); for (let f = 0; f < F; f++) { r.advance(); if (f % 4 === 3) await dev.queue.onSubmittedWorkDone(); }
   r.show(F - 1); await dev.queue.onSubmittedWorkDone();
   // one compute pass for the whole build: passes that share no data overlap, so their times must not be added up. The epoch
   // goes through a queue write, so each build needs a submission of its own
