@@ -44,7 +44,7 @@ export const step = (s, { h, dt, g, nu, c2, tension, forget, limit, full, dim, f
   const C = gather({ vel }, ({ vel, w, d }) => outer(vel, d) * (w * 4 / (h * h)), "C");
   const own = each({ own: s.own, C }, ({ own, C }) =>
     clamp((1 + own) * (1 - dt * trace(C)) * (1 - dt / forget) + dt / forget, 0.9, 1.1) - 1, "own");
-  const v = each({ mean }, ({ mean }) => { const top = limit * h / dt; return mean * min(1, top / max(length(mean), 1e-9)); }, "v");
+  const v = each({ mean }, ({ mean }) => mean * min(1, limit * h / dt / max(length(mean), 1e-9)), "v");   // never more than limit cells a step
   const x = each({ x: s.x, v }, ({ x, v }) => clamp(x + v * (dt / h), 3, dim - 3), "x");
   return { x, v, C, own };
 };

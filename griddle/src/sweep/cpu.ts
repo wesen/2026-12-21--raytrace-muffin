@@ -12,6 +12,7 @@ export interface CpuGiven { dim: [number, number, number]; n: number; solid: Arr
 export class Cpu {
   low: Lowered; P: CpuState = {}; G: Record<string, Float64Array> = {}; given: CpuGiven; step = 0; text: string[] = []; private run = new Map<Nest, () => void>();
   constructor(low: Lowered, state: StateSpec, params: Param[], given: CpuGiven) {
+    if (low.first.length && given.born && Array.from(given.born).some(b => b > 0)) throw new Error('particles that appear during a run need steps that are not fused: lower(…, { rotate: false })');
     this.low = low; this.given = given; const [X, Y, Z] = given.dim, N = X * Y * Z;
     for (const [k, s] of Object.entries(state)) if (s.on === 'particle') this.P[k] = new Float64Array(given.n * lanesOf(s.ty));
     const all: GridField[] = low.grid; for (const g of all) this.G[g.name] = new Float64Array(N * lanesOf(g.ty)); this.G.solid = Float64Array.from(given.solid);

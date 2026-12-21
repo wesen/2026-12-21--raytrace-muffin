@@ -28,8 +28,8 @@ export function sceneOf(file: string) { const d = load('x', readFileSync(file, '
 export const med = (x: number[]) => { const s = [...x].sort((a, b) => a - b); return s[s.length >> 1]; };
 
 /** time named dispatches: each runs in a pass of its own, `rounds` times; medians in microseconds */
-export async function profile(dev: GPUDevice, rounds: number, step: (go: (name: string, run: (c: GPUComputePassEncoder) => void) => void, enc: GPUCommandEncoder, k: number) => void): Promise<Record<string, number>> {
-  const out: Record<string, number[]> = {}, per = 32;
+export async function profile(dev: GPUDevice, rounds: number, step: (go: (name: string, run: (c: GPUComputePassEncoder) => void) => void, enc: GPUCommandEncoder, k: number) => void, per = 32): Promise<Record<string, number>> {
+  const out: Record<string, number[]> = {};
   for (let r = 0; r < rounds; r += per) {
     const qs = dev.createQuerySet({ type: 'timestamp', count: 2048 }), rb = dev.createBuffer({ size: 2048 * 8, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }), names: string[] = [];
     const enc = dev.createCommandEncoder();

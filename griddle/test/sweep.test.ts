@@ -9,6 +9,9 @@ import { Cpu } from '../src/sweep/cpu.ts';
 import { MPM, MPM_STATE } from '../src/sweep/mpm.ts';
 import { reference } from '../src/sim/reference.ts';
 import { rng } from '../src/api/random.ts';
+import { Sim, solidGrid } from '../src/sweep/run.ts';
+import type { Schedule } from '../src/sweep/wgsl.ts';
+import { device, pipes } from '../scripts/sweep-dev.ts';
 
 // a small block of syrup thrown at a floor, off the axes, so that every term of the equations matters
 const dim: [number, number, number] = [22, 20, 21], h = 0.002, rho = 1330, mu = 0.8, c = 6, dt = 9e-5, solid = new Float32Array(dim[0] * dim[1] * dim[2]);
@@ -28,5 +31,27 @@ test('compiled for the CPU, the step equals the reference, with and without each
     t.diagnostic(`${JSON.stringify(o)}: ${l.first.length ? `${l.first.length} + ` : ''}${l.again.length} passes a step, ${ms.toFixed(0)} ms; moved ${moved.toFixed(2)} cells, differs by ${dx.toExponential(1)} cells and ${dv.toExponential(1)} m/s`);
     assert.ok(moved > 2); assert.ok(dx < 1e-9, `positions differ by ${dx}`); assert.ok(dv < 1e-8, `velocities differ by ${dv}`);
   }
+});
+const X = new Float32Array(n * 3), V = new Float32Array(n * 3); for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) { X[i * 3 + k] = particles[i * 20 + k]; V[i * 3 + k] = particles[i * 20 + 4 + k]; }
+const dev = await device(), pipe = pipes(dev);
+const gpu = async (steps: number, born = new Uint32Array(n), schedule: Partial<Schedule> = {}, limit = 0.12) => {
+  const s = sweep(MPM_STATE, h, q => MPM.step(q, { ...given, limit })), sim = await Sim.create(dev, pipe, lower(s), MPM_STATE, s.params, { dim, n, init: { x: X, v: V }, born, solid: solidGrid(dev, dim, solid) }, schedule);
+  sim.advance(steps); const r = await sim.read(); sim.destroy(); return r;
+};
+const apart = (a: ArrayLike<number>, b: ArrayLike<number>) => { let d = 0; for (let i = 0; i < a.length; i++) d = Math.max(d, Math.abs(a[i] - b[i])); return d; };
+const words = (a: Record<string, Float32Array>, b: Record<string, Float32Array>) => { let d = 0; for (const k of Object.keys(a)) { const x = new Uint32Array(a[k].buffer), y = new Uint32Array(b[k].buffer); for (let i = 0; i < x.length; i++) d += +(x[i] !== y[i]); } return d; };
+
+test('compiled for the GPU, the step follows the reference; twice gives the same bits, and so does reading cells directly', async t => {
+  const a = await gpu(STEPS), b = await gpu(STEPS), c = await gpu(STEPS, undefined, { read: 'direct' }), dx = apart(a.fields.x, want.x), dv = apart(a.fields.v, want.v);
+  t.diagnostic(`differs by ${dx.toExponential(1)} cells and ${dv.toExponential(1)} m/s; ${a.home} bins, ${a.active} active blocks`);
+  assert.ok(dx < 1e-3, `positions differ by ${dx}`); assert.ok(dv < 1e-3); assert.equal(a.lost, 0); assert.equal(a.full, false);
+  assert.equal(words(a.fields, b.fields), 0); assert.equal(words(a.fields, c.fields), 0);
+});
+test('particles that appear in the middle of a cycle are felt from their first step', async t => {
+  // one particle in three is there at the start, the others come one by one: the unfused steps on the CPU say what is right
+  const born = Uint32Array.from({ length: n }, (_, i) => (i % 3 ? Math.floor((i * 7919) % 101) : 0)), s = sweep(MPM_STATE, h, q => MPM.step(q, given)), cpu = new Cpu(lower(s, { rotate: false }), MPM_STATE, s.params, { dim, n, solid, born });
+  assert.throws(() => new Cpu(lower(sweep(MPM_STATE, h, q => MPM.step(q, given))), MPM_STATE, s.params, { dim, n, solid, born }), /not fused/);
+  cpu.P.x.set(X); cpu.P.v.set(V); cpu.advance(STEPS); const g = await gpu(STEPS, born), dx = apart(g.fields.x, cpu.P.x);
+  t.diagnostic(`differs by ${dx.toExponential(1)} cells`); assert.ok(dx < 1e-3, `positions differ by ${dx}`); assert.equal(g.lost, 0);
 });
 test.after(() => setTimeout(() => process.exit(), 50));
