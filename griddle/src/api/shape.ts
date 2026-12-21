@@ -11,7 +11,7 @@ import type { Matter } from './matter.ts';
 export type P3 = [number, number, number];
 export type Box = [P3, P3];
 type Arg = number | number[] | number[][];
-export interface Node { op: string; args: Arg[]; kids: Node[]; fn?: Function; box: Box; slope?: number }
+export interface Node { op: string; args: Arg[]; kids: Node[]; fn?: Function; box: Box; slope?: number; /** a displacement of x and z alone, which drench can lay a film over */ relief?: boolean }
 
 const grow = (b: Box, d: number): Box => [b[0].map(x => x - d) as P3, b[1].map(x => x + d) as P3];
 const union = (a: Box, b: Box): Box => [a[0].map((x, i) => Math.min(x, b[0][i])) as P3, a[1].map((x, i) => Math.max(x, b[1][i])) as P3];
@@ -82,6 +82,8 @@ export class ShapeImpl {
     if (!Number.isFinite(b.hi[0])) throw new Griddled({ code: 'unbounded', message: 'this displacement has no largest value, so the object has no size', hint: 'a division by something that can be zero is the usual cause', ...callSite() });
     return this._node('displace', [], [this.node], grow(this.node.box, Math.max(0, b.hi[0])), f);
   }
+  /** raise the top by a height that depends on p.x and p.z alone. Like displace, but remembered: settle bends what is under it, and a film from drench fills its hollows */
+  relief(f: Function): Shape { const s = this.displace(f); return s._with({ node: { ...s.node, relief: true } }); }
   /** melt together with another shape over a width k. Both stay where they were placed */
   blend(o: Shape, k: number): Shape { const n = this._seen(o); return this._node('blend', [metres('the blend width', k)], [this.node, n], grow(union(this.node.box, n.box), k / 4)); }
   /** one shape made of two */

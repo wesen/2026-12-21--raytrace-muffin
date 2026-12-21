@@ -65,9 +65,11 @@ export function settlePile(items: ShapeImpl[], o: Soft): Settled {
   const carried = new Array(M).fill(0); for (const t of touches) { const g = open(t, q); if (g < 0) carried[t.upper] -= t.k * g; }
   const coef = items.map((_, i) => Array.from(q.subarray(i * N, i * N + N)));
   const sag = coef.map(c => { let lo = Infinity, hi = -Infinity; for (let a = 0; a < 40; a++) { const w = phi(Math.cos(a), Math.sin(a)).reduce((s, y, k) => s + y * c[k], 0); lo = Math.min(lo, w); hi = Math.max(hi, w); } return Math.max(Math.abs(c[0] - lo), Math.abs(hi - c[0])); });
+  // a relief depends on x and z alone and bending moves things only up and down, so the relief may stay outermost
+  const bend = (s: Shape, c: number[], r: number, m: number): Shape => (s.node.relief ? o.bend(s._with({ node: s.node.kids[0] }), c, r, m).relief(s.node.fn!) : o.bend(s, c, r, m));
   // height goes into the position; only what is left bends the shape, so that its box stays tight
   const most = coef.map(c => { let m = 0; for (let u = -1.15; u <= 1.16; u += 0.1) for (let v = -1.15; v <= 1.16; v += 0.1) if (u * u + v * v < 1.09) m = Math.max(m, Math.abs(phi(u, v).reduce((s, y, k) => s + (k ? y * c[k] : 0), 0))); return m; });
-  return { group: group(items.map((s, i) => o.bend(s.lift(coef[i][0]), [0, ...coef[i].slice(1)], disc[i].r, 1.05 * most[i]))), report: { weight, carried, sag, steps } };
+  return { group: group(items.map((s, i) => bend(s.lift(coef[i][0]), [0, ...coef[i].slice(1)], disc[i].r, 1.05 * most[i]))), report: { weight, carried, sag, steps } };
 }
 /** Cholesky, in place */
 function solve(H: Float64Array, g: Float64Array, n: number): Float64Array {

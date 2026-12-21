@@ -1,5 +1,5 @@
 // pantry.ts — ready-made matter, food and dishes, written as a scene module: everything here could be in a user's file
-export const PANTRY_SOURCE = `import { asset, shape, matter, light, watt, fbm, noise, cells, mix, rgb, smoothstep, clamp, length, dot, mm, cm, degC, group, scatter, settlePile } from "griddle";
+export const PANTRY_SOURCE = `import { asset, shape, matter, light, watt, fbm, noise, cells, mix, rgb, smoothstep, clamp, length, dot, mm, cm, ml, degC, group, scatter, settlePile, flow, bare, pieces } from "griddle";
 import { specks, weave } from "griddle/patterns";
 
 // ---------------------------------------------------------------- a place to put things
@@ -115,6 +115,22 @@ const bent = (s, c, r, most) => {
 };
 /** let gravity have a pile: every piece bends under its own weight and drapes over the one below */
 export const settle = (pile, o) => settlePile(pile.items, { density: 480, stiffness: 9000, ...o, bend: bent }).group;
+
+/** where the film's map has the point p: x and z times this. Beyond the rim the map goes on down the side */
+const unrolled = (p, top, from, to) => { const r = length(p.xz) + 0.00001; return (r + smoothstep(from, to, r) * (top(p.x, p.z) - p.y)) / r; };
+const filmed = (s, f, { tint, at, milk }) => {
+  const { top, level, cloud, from, to } = f, under = f.under ?? (p => 0);
+  const film = p => { const m = unrolled(p, top, from, to); return level(p.x * m, p.z * m); };
+  const m = s.matter.wet({ level: film, over: under, tint, at, cloudColor: milk, cloud: p => { const m = unrolled(p, top, from, to); return 0.8 - 0.8 * Math.exp(-1500 * smoothstep(0.1, 0.75, cloud(p.x * m, p.z * m)) * Math.max(0, level(p.x * m, p.z * m) - under(p))); } });
+  const wet = bare(s).displace(p => { const a = under(p), b = film(p), h = Math.max(mm(0.06) - Math.abs(a - b), 0); return Math.max(a, b) + h * h / mm(0.24); }).of(m);
+  return wet;
+};
+/** pour syrup over a pile and let it run: it stands in the hollows, stops at an edge, drips from rim to rim and makes the puddle. drench(cakes, { on: dish, pour: [[x, z], …], volume: ml(50), butter }) gives back the dish and the cakes, wet */
+export const drench = (pile, { tint = "#cb8a35", at = mm(3.4), milk = "#f3dca8", drops = true, report = null, ...o }) => {
+  const dry = pieces(pile), all = [o.on, ...dry], done = flow(dry, o); if (report) report(done);
+  const drop = drops ? done.drips.map(({ at: q, size }) => { const r = mm(1.3 + 0.9 * size); return shape.sphere(r).blend(shape.cylinder(r * 0.42, r * 1.6, r * 0.2).at(0, r * 1.05, 0), r * 0.9).at(q[0], q[1] - r * 0.9, q[2]).of(syrup); }) : [];
+  return group([...all.map((s, i) => filmed(s, done.films[i], { tint, at, milk })), ...drop]);
+};
 
 /** a griddle cake: uneven outline, soft shoulders, a side creased in layers where the batter rose, a droop at the rim */
 export const pancake = asset("pancake", ({ radius, thick, droop, crease, lobes, seed, of }) => shape.field(p => {

@@ -12,10 +12,11 @@ import { around, asset, pile, row, scatter, scene } from './scene.ts';
 import type { KnobValue, SceneData, SceneDef } from './scene.ts';
 import { rng } from './random.ts';
 import { settlePile } from './settle.ts';
+import { bare, flow, pieces } from './drench.ts';
 import { PANTRY_SOURCE } from './pantry.ts';
 import { PATTERNS_SOURCE } from './patterns.ts';
 
-export const GRIDDLE = { ...FIELD, ...units, chart, shape, group, curve, matter, light, liquid, scene, pile, scatter, row, around, asset, rng, settlePile };
+export const GRIDDLE = { ...FIELD, ...units, chart, shape, group, curve, matter, light, liquid, scene, pile, scatter, row, around, asset, rng, settlePile, bare, flow, pieces };
 let patterns: Record<string, unknown> | null = null;
 /** functions of a point for colour, roughness and relief */
 export const PATTERNS = (): Record<string, unknown> => (patterns ??= runModule('patterns.scene.js', PATTERNS_SOURCE, { griddle: GRIDDLE }));
