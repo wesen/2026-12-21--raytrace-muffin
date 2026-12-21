@@ -1,0 +1,11 @@
+{
+  "title": "Griddle log",
+  "type": "griddle-log",
+  "page": "index.html",
+  "actor": "actor.js",
+  "capabilities": {
+    "db": { "rules": [{ "path": "posts", "read": "view", "write": "admin" }, { "path": "meta", "read": "view", "write": "admin" }] },
+    "user": { "scopes": ["profile"] }
+  },
+  "slop": { "verbs": { "alias": "glog", "include": ["verbs/*.js"], "title": "meta/info" } }
+}
