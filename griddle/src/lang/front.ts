@@ -295,6 +295,7 @@ export class KernelBuilder {
     if (c.type === 'MemberExpression' && !c.computed && c.object.type === 'Identifier' && c.object.name === 'Math' && !this.find('Math')) {
       const f = c.property.name;
       if (f === 'random') this.fail(n, 'random', 'Math.random would give every sample a different object', 'use noise(p) or cells(p, { size }), which depend only on the point');
+      if (f === 'round' && n.arguments.length === 1) return { v: this.lane('floor', [this.lane('add', [this.val(this.expr(n.arguments[0]), n), this.k(0.5)])], n) }; // as JavaScript rounds: halves upwards
       return this.builtin(n, MATH_ALIAS[f] ?? f, n.arguments.map((a: Node) => this.expr(a)), `Math.${f}`);
     }
     if (c.type === 'MemberExpression' && !c.computed && c.property.name === 'at' && this.stencils.size) {
