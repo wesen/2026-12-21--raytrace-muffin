@@ -43,17 +43,21 @@ function extras(p: Plan): Partial<MpmGiven> {
 }
 const { constant } = runModule('constant.js', 'export const constant = mu => T => mu;', {}) as { constant: (mu: number) => Function };
 export class Compiled implements Solver {
-  sim: Sim; plan: Plan;
+  sim: Sim; plan: Plan; /** set when a finished frame cannot be trusted */ trouble: string | null = null;
   private constructor(sim: Sim, plan: Plan) { this.sim = sim; this.plan = plan; }
   static async create(dev: GPUDevice, p: Plan, a: Assembled, pipe: MakePipe, schedule: Partial<Schedule> = {}): Promise<Compiled> {
     const c2 = p.c * p.c, s = mpm({ h: p.h, dt: p.dt, g: 9.81, nu: p.mu / p.rho, c2, tension: 0.0004 * c2, forget: FORGET, limit: 0.12, full: PER_CELL, dim: p.dim, ...extras(p) });
     return new Compiled(await Sim.create(dev, pipe, lower(s), s.state, s.params, { dim: p.dim, ...start(p), solid: sceneSolid(dev, p, a) }, schedule), p);
   }
-  frame(): void { this.sim.advance(this.plan.perFrame); }
+  frame(): void {
+    this.sim.advance(this.plan.perFrame);
+    // the answer arrives a little later; if the run is gone by then, nobody needs it
+    this.sim.trouble().then(what => { if (what && !this.trouble) { this.trouble = what; console.warn(`liquid: ${what}. The picture may be wrong from here on`); } }, () => {});
+  }
   pack(into: GPUBuffer): void { this.sim.pack(this.plan.dt, into); }
   async read(): Promise<Float32Array> {
-    const { fields: f, lost, full, crowded } = await this.sim.read(), out = new Float32Array(this.sim.given.n * 20); if (lost || full) throw new Error(`the solver lost ${lost} contributions${full ? ' and ran out of blocks' : ''}`);
-    if (crowded) throw new Error('a cell held more particles than the sums were scaled for');
+    const what = await this.sim.trouble(); if (what) throw new Error(what);
+    const { fields: f } = await this.sim.read(), out = new Float32Array(this.sim.given.n * 20);
     for (let i = 0; i < this.sim.given.n; i++) { for (let k = 0; k < 3; k++) { out[i * 20 + k] = f.x[i * 3 + k]; out[i * 20 + 4 + k] = f.v[i * 3 + k]; for (let c = 0; c < 3; c++) out[i * 20 + 8 + 4 * c + k] = f.C[i * 9 + 3 * c + k]; } const b = this.sim.given.born[i]; out[i * 20 + 3] = b; out[i * 20 + 7] = Math.max(0, this.sim.step - b) * this.plan.dt; out[i * 20 + 11] = f.own[i]; }
     return out;
   }

@@ -83,7 +83,7 @@ const norm = (a: number[]) => { const l = Math.hypot(...a); return a.map(x => x 
 type Pipe = GPUComputePipeline;
 export type MakePipe = (code: string, label: string) => Promise<Pipe>;
 /** what moves the particles. Both solvers take the same plan and leave the same particles, up to rounding */
-export interface Solver { /** advance one film frame */ frame(): void; /** positions in cells, and ages or -1, in the plan's order */ pack(into: GPUBuffer): void; /** for tests: 20 numbers a particle, laid out as in the plan */ read(): Promise<Float32Array>; destroy(): void }
+export interface Solver { /** why finished frames cannot be trusted */ trouble?: string | null; /** advance one film frame */ frame(): void; /** positions in cells, and ages or -1, in the plan's order */ pack(into: GPUBuffer): void; /** for tests: 20 numbers a particle, laid out as in the plan */ read(): Promise<Float32Array>; destroy(): void }
 export class LiquidRun {
   plan: Plan; dev: GPUDevice; done = 0; frames: GPUBuffer[] = []; shown = -1; solver: Solver; surface: Surface; tex: GPUTexture; surfDim: [number, number, number]; surfH: number; hi: number[]; fine: number;
   private constructor(dev: GPUDevice, p: Plan, solver: Solver, s: Surface) {
@@ -95,6 +95,8 @@ export class LiquidRun {
     return new LiquidRun(dev, p, solver, surface);
   }
   get total(): number { return this.plan.frames; }
+  /** why the frames so far cannot be trusted, or null. Known shortly after advance() */
+  get trouble(): string | null { return this.solver.trouble ?? null; }
   /** simulate the next film frame */
   advance(): void {
     if (this.done >= this.plan.frames) return;

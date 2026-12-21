@@ -67,4 +67,11 @@ test('nothing moves further in a step than the bins allow for, and the limit is 
   t.diagnostic(`fastest after 5 steps ${fast(early.fields.v).toFixed(4)} m/s, limit ${top.toFixed(4)}; ${slower.toFixed(2)} cells from the run without a limit; the targets differ by ${dx.toExponential(1)} cells`);
   assert.ok(slower > 0.5, 'the limit did something'); assert.ok(fast(early.fields.v) > 0.95 * top, 'the block runs at the limit'); for (const v of [early.fields.v, g.fields.v, cpu.P.v]) assert.ok(fast(v) < top * 1.00001); assert.ok(dx < 1e-3, `positions differ by ${dx}`); assert.equal(g.lost, 0);
 });
+test('a cell fuller than the proof of the sums allows for is reported, and a normal run reports nothing', async () => {
+  // the block holds about 8 particles a cell: a proof for 4 does not cover it
+  for (const [occupancy, want] of [[16, null], [4, /more than 4 particles/]] as const) {
+    const s = mpm({ ...given, limit: 0.12 }), sim = await Sim.create(dev, pipe, lower(s, { occupancy }), s.state, s.params, { dim, n, init: { x: X, v: V }, born: new Uint32Array(n), solid: solidGrid(dev, dim, solid) });
+    sim.advance(8); const what = await sim.trouble(); sim.destroy(); if (want) assert.match(what ?? '', want); else assert.equal(what, null);
+  }
+});
 test.after(() => setTimeout(() => process.exit(), 50));

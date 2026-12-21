@@ -154,6 +154,12 @@ export class Sim {
     for (const [k, s] of Object.entries(this.state)) if (s.on === 'particle') { const m = lanesOf(s.ty), out = (fields[k] = new Float32Array(this.given.n * m)); for (let c = 0; c < m; c++) { const w = this.L.row.get(`${k}.${c}`)!; for (let j = 0; j < this.given.n; j++) out[id[2 * j + 1] * m + c] = f[(j * this.L.rows + w.row) * 4 + w.c]; } }
     return { fields, lost: new Uint32Array(lost)[0], crowded: new Uint32Array(lost)[1] !== 0, full: w0[10] !== 0, slots: w0[9], home: new Uint32Array(args)[0], active: w0[0] };
   }
+  /** what went wrong so far, or null. The flags stay set, so asking after a film frame misses nothing that happened during it */
+  async trouble(): Promise<string | null> {
+    const m = this.dev.createBuffer({ size: 32, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), c = this.dev.createCommandEncoder(); c.copyBufferToBuffer(this.b.LOST, 0, m, 0, 16); c.copyBufferToBuffer(this.b.NEAR, 32, m, 16, 16); this.dev.queue.submit([c.finish()]);
+    await m.mapAsync(GPUMapMode.READ); const [lost, crowded, , , , , full] = new Uint32Array(m.getMappedRange().slice(0)); m.destroy();
+    const what = [lost ? `${lost} contributions fell outside the blocks of their bin` : '', full ? 'the pool of blocks is full' : '', crowded ? `a cell held more than ${this.low.occupancy} particles, more than its sums are scaled for` : ''].filter(Boolean); return what.length ? what.join('; ') : null;
+  }
   destroy(): void { Object.values(this.b).forEach(b => b.destroy()); }
 }
 /** solids given as one number per cell */
