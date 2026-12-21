@@ -4,7 +4,7 @@ let t = performance.now(); const lap = (s: string) => { const n = performance.no
 const d = load('x', readFileSync(process.argv[2], 'utf8')).build({}), e = await nodeEngine(), [w, h] = (process.argv[4] ?? '320x200').split('x').map(Number); e.resize(w, h); lap('build + device');
 await e.load(d); await e.idle(); lap(`load (${e.asm!.nObjects} objects, ${e.asm!.nLights} lights, ${e.asm!.shader.split('\n').length} lines)`);
 e.sample(1); await e.idle(); lap('sample without liquid');
-const f = +(process.argv[3] ?? 24); e.seek(f / 24); await e.idle(); lap(`${f} liquid frames + surface`);
+const f = +(process.argv[3] ?? 24); e.reach(f / 24); await e.idle(); lap(`${f} liquid frames + surface`);
 for (let i = 0; i < 4; i++) { e.sample(1); await e.idle(); lap(`sample ${i} with liquid`); }
 await e.meter(); lap('meter'); e.restart(); for (let i = 0; i < 12; i++) { e.sample(1); await e.idle(); } lap('12 samples');
 writeFileSync('out/stages.png', png(w, h, await e.pixels())); lap('denoise + png'); process.exit();

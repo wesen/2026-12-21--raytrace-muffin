@@ -32,7 +32,9 @@ export class MatterImpl {
   color(c: Field): Matter { return this._set({ color: c }); }
   /** 0 is a mirror finish, 1 is chalk */
   rough(r: Field): Matter { return this._set({ rough: unit('rough', r) }); }
+  /** metal: the colour is that of its reflections */
   metal(m: Field = 1): Matter { return this._set({ metal: unit('metal', m) }); }
+  /** index of refraction, for how strongly a plain surface mirrors: 1.5 for most things */
   ior(n: number): Matter { return this._set({ ior: n }); }
   /** a clear glossy layer on top: glaze, varnish, a wet surface */
   coat(o: { weight?: Field; rough?: Field } = {}): Matter { return this._set({ coat: unit('coat weight', o.weight ?? 1), coatRough: unit('coat rough', o.rough ?? 0.05) }); }
@@ -57,6 +59,7 @@ export class MatterImpl {
   wet(o: { level: Function | number; tint?: Field; at?: number }): Matter { return this._set({ wet: o.level, wetTint: o.tint ?? '#ffffff', wetAt: o.at ?? 0.01 }); }
   /** how it moves: kg/m³ and Pa·s (water 0.001, oil 0.08, syrup 0.8, honey 10); viscosity may be T => …, in kelvin */
   flow(o: { density?: number; viscosity: number | Function }): Matter { return guard(new MatterImpl(this.name, this.look, { density: o.density ?? 1000, viscosity: o.viscosity }, this.docs), 'a matter'); }
+  /** what the reference says about it */
   doc(d: Doc): Matter { return guard(new MatterImpl(this.name, this.look, this.flowing, { ...this.docs, ...d }), 'a matter'); }
 
   /** @internal */ _compiled(): Instance {

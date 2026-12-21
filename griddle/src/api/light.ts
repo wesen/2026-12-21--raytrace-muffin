@@ -19,9 +19,13 @@ export class LightImpl {
   constructor(o: Partial<LightImpl> & { kind: 'sphere' | 'panel' }) { this.kind = o.kind; this.r = o.r ?? 0.05; this.w = o.w ?? 0.5; this.h = o.h ?? 0.5; this.T = o.T ?? 5500; this.tint = o.tint ?? null; this.P = o.P ?? 10; this.pos = o.pos ?? [0, 1, 0]; this.target = o.target ?? [0, 0, 0]; this.shown = o.shown ?? true; }
   /** @internal */ _with(o: Partial<LightImpl>): Light { return guard(new LightImpl({ ...(this as any), ...o }), 'a light'); }
   kelvin(T: number): Light { return this._with({ T, tint: null }); }
+  /** the colour of the light, instead of a temperature */
   color(rgb: number[]): Light { return this._with({ tint: rgb as P3 }); }
+  /** how much light it sends, in watts of light */
   power(P: number): Light { return this._with({ P }); }
+  /** where it is */
   at(x: number, y = 0, z = 0): Light { return this._with({ pos: [x, y, z] }); }
+  /** turn a panel towards a point or a thing */
   aim(p: P3 | { center: P3 }): Light { return this._with({ target: Array.isArray(p) ? p : p.center }); }
   /** light the scene but stay out of the picture */
   hidden(): Light { return this._with({ shown: false }); }

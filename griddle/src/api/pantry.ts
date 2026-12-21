@@ -3,6 +3,7 @@ export const PANTRY_SOURCE = `import { asset, shape, matter, light, watt, fbm, n
 import { specks, weave } from "griddle/patterns";
 
 // ---------------------------------------------------------------- a place to put things
+/** matt paper, the floor of studio */
 export const paper = matter("paper").color("#d9d4ca").rough(0.95);
 /** a table, a window from the left, a soft fill from the right and a camera: everything a small still life needs. studio(s, { of: s.cup }) frames the cup */
 export const studio = (s, { floor = paper, key = 1, fill = 1, from = [0, cm(20), cm(60)], look = [0, cm(3), 0], focus = look, lens = 70, f = 5.6, of = null, turn = 0, up = 0.35, size = 0.6, sky = ["#4a5058", "#8a857e", "#3a3632"], glow = 0.5, warm = 5200 } = {}) => {
@@ -24,31 +25,42 @@ export const cream = matter("cream").color("#fbf6ea").rough(0.35).scatter({ dept
 export const berrySauce = matter("berry sauce").clear({ ior: 1.42, tint: "#b01030", at: mm(1.5) }).flow({ density: 1200, viscosity: 1.4 }).doc({ about: "Raspberry coulis." });
 export const oil = matter("olive oil").clear({ ior: 1.47, tint: "#d8c63a", at: mm(14) }).flow({ density: 915, viscosity: 0.08 }).doc({ about: "Olive oil." });
 
+/** window glass, a little green at the edge */
 export const glass = matter("glass").clear({ ior: 1.5, tint: "#eaf6f2", at: cm(6) });
+/** brushed steel */
 export const steel = matter("steel").color("#c9c6c0").metal().rough(0.22);
+/** polished copper */
 export const copper = matter("copper").color("#e8a27c").metal().rough(0.2);
+/** polished gold */
 export const gold = matter("gold").color("#ffd27a").metal().rough(0.18);
+/** plain linen */
 export const linen = matter("linen").color(p => {
   const weave = Math.sin(p.x * 2200) * Math.sin(p.z * 2200);
   return mix(rgb("#cfc6b4"), rgb("#e4ddcf"), 0.5 + 0.35 * weave + 0.4 * noise(p * 60));
 }).rough(0.95).sheen({ weight: 0.25 });
+/** walnut boards, oiled */
 export const walnut = matter("walnut").color(p => {
   const q = [p.x * 1.2, p.y, p.z * 9];
   const ring = Math.sin(26 * (q.z + 0.35 * fbm(q, { size: 0.35, octaves: 3 })));
   const pore = smoothstep(0.35, 0.7, noise([p.x * 40, 0, p.z * 900]));
   return mix(mix(rgb("#4a2c1a"), rgb("#6d452a"), 0.5 + 0.5 * ring), rgb("#2b180d"), pore * 0.6);
 }).rough(p => 0.42 + 0.15 * noise(p * 80));
+/** white marble with grey veins */
 export const marble = matter("marble").color(p => {
   const v = Math.abs(fbm(p + 0.06 * fbm(p, { size: 0.12 }), { size: 0.22, octaves: 5 }));
   return mix(rgb("#8b9096"), rgb("#f1efeb"), smoothstep(0.0, 0.12, v));
 }).rough(0.12);
+/** dark slate */
 export const slate = matter("slate").color(p => mix(rgb("#23262a"), rgb("#3a3e42"), 0.5 + 0.6 * fbm(p, { size: 0.05 }))).rough(0.7).bump(p => mm(0.35) * fbm(p, { size: mm(12) }));
+/** cream stoneware with iron speckles */
 export const stoneware = matter("stoneware").color(p => {
   return mix(mix(rgb("#ddd6c8"), rgb("#d3c9b6"), 0.5 + noise(p * 45)), rgb("#6d5c4b"), 0.75 * Math.max(specks(p, mm(2.6), 0.5), specks(p + 3, mm(1.1), 0.2)));
 }).rough(0.45).coat({ weight: 0.7, rough: 0.12 });
+/** white porcelain under a clear glaze */
 export const porcelain = matter("porcelain").color("#efece5").rough(0.3).coat({ weight: 1, rough: 0.03 });
 
 // ---------------------------------------------------------------- food
+/** the plain face of a pancake */
 export const batter = matter("pancake").color(p => {
   // The faces met the griddle. Browning is strongest a little inside the rim, lacy where the fat bubbled, and runs over
   // the shoulder in a soft fade; the side rose without touching anything and stayed the colour of the batter.
@@ -123,7 +135,9 @@ export const pancake = asset("pancake", ({ radius, thick, droop, crease, lobes, 
   return d + mm(0.9) * lump + crease * side * (mm(1.0) * layer + mm(1.9) * split);
 }, radius * (2.3 + 0.7 * lobes), thick * 1.7 + droop * 2, radius * (2.3 + 0.7 * lobes)).of(of), { radius: mm(58), thick: mm(19), droop: mm(1.5), crease: 1, lobes: 0, seed: 0, of: batter });
 
+/** butter */
 export const butterMatter = matter("butter").color("#fbeebb").rough(0.32).scatter({ depth: mm(2.6), tint: "#fff6d6" }).coat({ weight: 0.35, rough: 0.2 });
+/** a pat of butter, cold, with square edges */
 export const butter = asset("butter", ({ w, h, d }) => shape.box(w, h, d, mm(3)).displace(p => mm(0.5) * noise(p / mm(9))).of(butterMatter), { w: mm(30), h: mm(10), d: mm(26) });
 
 /** a pat that has begun to melt: slumped, soft-edged, sitting in its own puddle */
@@ -137,6 +151,7 @@ export const tablecloth = matter("tablecloth").color(p => {
   return mix(rgb("#b9b1a0"), rgb("#ebe6da"), clamp(0.25 + 0.55 * weave(p, mm(0.85)) + 0.35 * slub, 0, 1));
 }).rough(0.95).sheen({ weight: 0.2 }).bump(p => mm(0.22) * weave(p, mm(0.85)) + mm(0.12) * noise([p.x / mm(20), 0, p.z / mm(1.6)]));
 
+/** whipped butter */
 export const whippedMatter = matter("whipped butter").color("#fdf6e3").rough(0.5).scatter({ depth: mm(2), tint: "#fffaf0" });
 /** a scoop: smooth where the spoon pressed, torn everywhere else */
 export const scoop = asset("scoop", ({ r, seed }) => shape.sphere(r).squash(0.86).displace(p => {
@@ -144,10 +159,12 @@ export const scoop = asset("scoop", ({ r, seed }) => shape.sphere(r).squash(0.86
   return r * 0.16 * torn + r * 0.05 * fbm(p, { size: r * 0.16, octaves: 3 });
 }).of(whippedMatter), { r: mm(19), seed: 0 });
 
+/** dark skin under a pale bloom */
 export const blueberrySkin = matter("blueberry").color(p => {
   const bloom = clamp(0.35 + 0.9 * fbm(p, { size: mm(6) }), 0, 1);
   return mix(rgb("#141a38"), rgb("#6f7fb0"), bloom * 0.75);
 }).rough(p => 0.4 + 0.25 * noise(p / mm(4))).sheen({ color: "#a9b8e6", weight: 0.35 });
+/** a blueberry with its crown and bloom */
 export const blueberry = asset("blueberry", ({ r }) => {
   const star = shape.prism(5, r * 0.46, r * 0.5, r * 0.06).at(0, r * 0.86, 0);
   return shape.sphere(r).squash(0.9).blend(star, r * 0.22)
@@ -155,7 +172,9 @@ export const blueberry = asset("blueberry", ({ r }) => {
     .of(blueberrySkin);
 }, { r: mm(7) });
 
+/** raspberry */
 export const raspberryFlesh = matter("raspberry").color("#c21f3f").rough(0.3).scatter({ depth: mm(1.6), tint: "#ff6a78" }).coat({ weight: 0.5, rough: 0.15 });
+/** a raspberry: a cone of small drops */
 export const raspberry = asset("raspberry", ({ r }) => shape.field(p => {
   // drupelets: the nearest of a ring of beads, ring by ring, melted together
   let d = length([p.x, p.y * 0.86, p.z]) - r * 0.72;
@@ -170,23 +189,30 @@ export const raspberry = asset("raspberry", ({ r }) => shape.field(p => {
   return d * 0.8;
 }, r * 2.6).of(raspberryFlesh), { r: mm(9) });
 
+/** strawberry, pale at the top */
 export const strawberryFlesh = matter("strawberry").color(p => {
   const top = smoothstep(mm(6), mm(13), p.y);
   return mix(rgb("#c8141c"), rgb("#f3c9b4"), top * 0.8);
 }).rough(0.28).scatter({ depth: mm(1.4), tint: "#ff7a6a" }).coat({ weight: 0.6, rough: 0.12 });
 
+/** a mint leaf */
 export const mint = matter("mint").color(p => mix(rgb("#2f7a35"), rgb("#7fbf57"), smoothstep(mm(0.2), mm(1), Math.abs(p.z)))).rough(0.45).sheen({ color: "#d8ffc8", weight: 0.2 });
+/** a mint leaf, folded along its rib */
 export const leaf = asset("leaf", ({ l }) => shape.field(p => {
   const u = clamp(p.x / l + 0.5, 0, 1), wide = l * 0.27 * Math.sin(Math.PI * Math.pow(u, 0.8)) + mm(0.3);
   const bend = p.y - l * 0.35 * (u - 0.5) * (u - 0.5) - 0.35 * Math.abs(p.z) + mm(0.35) * Math.sin(Math.abs(p.z) * 900 - u * 40);
   return 0.6 * Math.max(Math.abs(bend) - mm(0.45), Math.abs(p.z) - wide, Math.abs(p.x) - l / 2);
 }, l * 1.05, l * 0.7, l * 0.75).of(mint), { l: mm(26) });
 
+/** toasted crumbs */
 export const crumbMatter = matter("crumb").color("#c98a3f").rough(0.8).scatter({ depth: mm(0.8), tint: "#f6d79a" });
+/** a crumb */
 export const crumb = asset("crumb", ({ r, seed }) => shape.sphere(r).displace(p => r * 0.35 * noise(p / (r * 0.8) + seed)).of(crumbMatter), { r: mm(1.4), seed: 0 });
+/** sugar crystals */
 export const sugar = matter("sugar").clear({ ior: 1.54, tint: "#ffffff", at: cm(10) });
 
 // ---------------------------------------------------------------- dishes
+/** a plate with a rim and a foot */
 export const plate = asset("plate", ({ radius, of }) => shape
   .lathe([[0, 0], [radius * 0.62, 0], [radius * 0.86, radius * 0.07], [radius, radius * 0.1]], mm(4.5))
   .lift(mm(2.3)).of(of), { radius: mm(125), of: stoneware });
@@ -204,11 +230,14 @@ export const strokes = matter("blue strokes").color(p => {
   const ink = smoothstep(-0.25, 0.1, wave) * smoothstep(mm(30), mm(36), r) * (1 - smoothstep(mm(114), mm(116), r));
   return mix(rgb("#f4f3ee"), rgb("#1c5fae"), ink);
 }).rough(0.25).coat({ weight: 1, rough: 0.04 });
+/** a bowl */
 export const bowl = asset("bowl", ({ radius, depth, of }) => shape
   .lathe([[0, 0], [radius * 0.45, 0], [radius * 0.78, depth * 0.3], [radius * 0.95, depth * 0.7], [radius, depth]], mm(4))
   .lift(mm(2)).of(of), { radius: mm(70), depth: mm(48), of: porcelain });
+/** a drinking glass */
 export const tumbler = asset("tumbler", ({ radius, height, of }) => shape
   .cone(radius * 0.86, radius, height, mm(3)).cut(shape.cone(radius * 0.86 - mm(2.2), radius - mm(2), height).at(0, mm(7), 0), mm(1)).lift(height / 2).of(of), { radius: mm(36), height: mm(92), of: glass });
+/** a cup without a handle */
 export const cup = asset("cup", ({ radius, height, of }) => shape
   .cylinder(radius, height, mm(6)).cut(shape.cylinder(radius - mm(3.5), height, mm(8)).at(0, mm(4), 0), mm(2))
   .blend(shape.torus(height * 0.3, mm(4)).tilt(Math.PI / 2).at(radius + mm(4), 0, 0).cut(shape.cylinder(radius - mm(1), height)), mm(3)).lift(height / 2).of(of), { radius: mm(40), height: mm(70), of: porcelain });

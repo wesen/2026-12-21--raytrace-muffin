@@ -19,8 +19,8 @@ export function makeEditor(parent: HTMLElement, reference: Entry[], onChange: (t
     parent, extensions: [
       basicSetup, javascript(), syntaxHighlighting(look), lintGutter(),
       javascriptLanguage.data.of({ autocomplete: (c: any) => {
-        const dot = c.matchBefore(/\.\w*$/); if (dot) return { from: dot.from + 1, options: reference.filter(r => r.on !== 'griddle').map(option), validFor: /^\w*$/ };
-        const w = c.matchBefore(/\w+$/); return w ? { from: w.from, options: reference.filter(r => r.on === 'griddle').map(option), validFor: /^\w*$/ } : null;
+        const dot = c.matchBefore(/\.\w*$/); if (dot) return { from: dot.from + 1, options: reference.filter(r => !r.on.startsWith('griddle')).map(option), validFor: /^\w*$/ };
+        const w = c.matchBefore(/\w+$/); return w ? { from: w.from, options: reference.filter(r => r.on.startsWith('griddle')).map(option), validFor: /^\w*$/ } : null;
       } }),
       linter(v => problems().filter(p => p.line && p.line <= v.state.doc.lines).map(p => { const l = v.state.doc.line(p.line!), from = Math.min(l.to, l.from + Math.max(0, (p.col ?? 1) - 1)), word = /^[\w$]+/.exec(v.state.sliceDoc(from, l.to)); return { from, to: Math.min(l.to, from + (word?.[0].length ?? 1)), severity: p.severity === 'error' ? 'error' : 'warning', message: p.message + (p.hint ? `\n${p.hint}` : '') } as any; }), { delay: 50 }),
       EditorView.updateListener.of(u => { if (u.docChanged && !quiet) onChange(u.state.doc.toString()); }), keymap.of([{ key: 'Mod-s', run: () => true }]),

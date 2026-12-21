@@ -16,7 +16,17 @@ export function reference() {
       if (cls && m && !m[1].startsWith('_') && m[1] !== 'constructor') out.push({ on: { JetImpl: 'a jet', LiquidImpl: 'liquid', LightImpl: 'light', MatterImpl: 'matter', ShapeImpl: 'shape', GroupImpl: 'group', CameraBuilder: 'camera', SceneBuilder: 'scene' }[cls] ?? on, name: m[1], args: m[2] ?? '', text });
       else if (!cls && f && text) out.push({ on: 'griddle', name: f[1], args: f[2], text });
     }
-    if (file === 'scene') { cls = ''; let inside = ''; for (const l of lines) { const c = /^class CameraBuilder/.exec(l); if (c) inside = 'camera'; if (/^}/.test(l)) inside = ''; const m = /^  (\w+)(\(.*?\)): this/.exec(l); if (inside && m) out.push({ on: 'camera', name: m[1], args: m[2], text: '' }); } }
+    if (file === 'scene') { cls = ''; let inside = '', said = ''; for (const l of lines) { const c = /^class CameraBuilder/.exec(l); if (c) inside = 'camera'; if (/^}/.test(l)) inside = ''; const m = /^  (\w+)(\(.*?\)): this/.exec(l); if (inside && m) out.push({ on: 'camera', name: m[1], args: m[2], text: said }); said = /^  \/\*\* (.*) \*\/$/.exec(l)?.[1] ?? ''; } }
+  }
+  // the two modules written as scenes: what each thing is, and what it can be told
+  for (const file of ['pantry', 'patterns']) {
+    const src = readFileSync(`src/api/${file}.ts`, 'utf8');
+    for (const m of src.matchAll(/(?:\/\*\* ((?:(?!\*\/)[^])*?) \*\/\n)?export const (\w+) = ([^\n]*(?:\n(?!export|\/\/|\/\*\*|`)[^\n]*)*)/g)) {
+      const [, doc, name, body] = m; if (name.endsWith('_SOURCE')) continue;
+      const kind = /^(matter|asset)\(/.exec(body)?.[1] ?? 'function', about = /about: "([^"]*)"/.exec(body)?.[1];
+      const args = kind === 'asset' ? `(${/\}?,?\s*(\{[^{}]*\})\)\s*;?\s*$/.exec(body)?.[1] ?? '{ … }'})` : kind === 'function' ? /^(\(.*?\)|\w+) =>/.exec(body)?.[1] ?? '' : '';
+      out.push({ on: `griddle/${file}`, name, args, text: doc?.replace(/\n \* ?/g, ' ') ?? about ?? (kind === 'matter' ? 'Matter.' : '') });
+    }
   }
   const seen = new Set(); return out.filter(r => { const k = `${r.on}.${r.name}`; if (seen.has(k)) return false; seen.add(k); return true; });
 }

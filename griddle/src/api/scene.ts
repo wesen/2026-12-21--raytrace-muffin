@@ -37,8 +37,11 @@ class CameraBuilder {
   focused = false;
   /** focal length and f-number: lens(mm(85), 2.8) */
   lens(focal: number, f = this.c.f): this { this.c.focal = metres('the focal length', focal, 1); this.c.f = f; return this; }
+  /** where the camera stands */
   at(x: number, y: number, z: number): this { this.c.pos = [x, y, z]; return this; }
+  /** the point it looks at */
   look(p: P3 | { center: P3 }): this { this.c.look = Array.isArray(p) ? p : p.center; if (!this.focused) this.c.focus = this.c.look; return this; }
+  /** the point that is sharp */
   focus(p: P3 | { center: P3 }): this { this.focused = true; this.c.focus = Array.isArray(p) ? p : p.center; return this; }
   /** stand where the thing fills this share of the picture, and focus on its front. turn: around it, up: above it, in radians */
   frame(what: Solid | Solid[], o: { turn?: number; up?: number; fill?: number } = {}): this { settings('frame', { turn: 0, up: 0, fill: 0 }, o); this.framed = { what: Array.isArray(what) ? what : [what], turn: 0, up: 0.35, fill: 0.6, ...o }; return this; }
@@ -55,6 +58,7 @@ class CameraBuilder {
     this.c.focus = p;
   }
   /** an iris with n straight sides, for polygonal highlights */
+  /** the number of blades of the iris: lamps out of focus take its shape */
   blades(n: number): this { this.c.blades = n; return this; }
 }
 
@@ -72,9 +76,13 @@ export class SceneBuilder {
   }
   /** a slider. Inside the scene it is just its value */
   range(name: string, o: { min: number; max: number; value: number; step?: number; log?: boolean; unit?: string; about?: string }): number { return this._knob({ name, kind: 'range', initial: o.value, ...o } as any); }
+  /** a knob for a whole number */
   count(name: string, o: { min: number; max: number; value: number; about?: string }): number { return this._knob({ name, kind: 'count', initial: o.value, step: 1, ...o } as any); }
+  /** a knob for a colour */
   color(name: string, value: string, about?: string): string { parseColor(value); return this._knob({ name, kind: 'color', initial: value, about }); }
+  /** a knob that is on or off */
   toggle(name: string, value: boolean, about?: string): boolean { return this._knob({ name, kind: 'toggle', initial: value, about }); }
+  /** a knob with a few named choices */
   pick(name: string, options: string[], value = options[0], about?: string): string { return this._knob({ name, kind: 'pick', initial: value, options, about }); }
 
   /** place a thing under a name; it is then s.<name> */
@@ -91,6 +99,7 @@ export class SceneBuilder {
     this._things.set(name, thing); d.names.push(name);
     return thing;
   }
+  /** the camera: s.camera(c => c.lens(mm(85), 4).frame(s.cup)) */
   camera(f: (c: CameraBuilder) => unknown): void { const c = new CameraBuilder(); f(guard(c, 'the camera')); c._settle(); this._d.camera = c.c; }
   /** the point that appears at (x, y) in the picture, `far` metres away: x from -1 (left edge) to 1, y upwards on the same scale. Call it after camera() */
   inView(x: number, y: number, far: number): P3 { const c = this._d.camera, A = axes(c.pos, c.look), t = 0.018 / c.focal; return c.pos.map((v, i) => v + far * (A.z[i] + t * (x * A.x[i] + y * A.y[i]))) as P3; }
@@ -100,6 +109,7 @@ export class SceneBuilder {
   look(o: Partial<Look>): void { settings('look', this._d.look, o); Object.assign(this._d.look, o); }
   /** how long the liquid runs, and the moment to show first */
   clock(o: { seconds: number; show?: number }): void { settings('clock', { seconds: 0, show: 0 }, o); this._d.seconds = o.seconds; this._d.show = o.show ?? o.seconds; }
+  /** one line about the scene, shown in the gallery */
   about(text: string): void { this._d.about = text; }
 }
 export interface SceneDef { name: string; build(given?: Record<string, KnobValue>): SceneData }

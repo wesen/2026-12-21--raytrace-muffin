@@ -94,6 +94,7 @@ export class ShapeImpl {
   shell(thick: number): Shape { return this._node('shell', [metres('the skin', thick) / 2], [this.node], grow(this.node.box, thick / 2)); }
   /** scale each axis; one number squashes the height */
   squash(y: number): Shape { return this.stretch(1, y, 1); }
+  /** stretch along x, y and z */
   stretch(x: number, y = x, z = x): Shape { return this._node('stretch', [[x, y, z], Math.min(x, y, z)], [this.node], this.node.box.map(c => [c[0] * x, c[1] * y, c[2] * z]) as Box); }
   /** bend space before measuring: p => another point. Give the box if the shape grows */
   warp(f: Function, grown = 0): Shape { return this._node('warp', [], [this.node], grow(this.node.box, grown), f); }
@@ -103,9 +104,11 @@ export class ShapeImpl {
   slope(k: number): Shape { return this._with({ node: { ...this.node, slope: k } }); }
 
   // ---- place
+  /** put its middle there */
   at(x: number, y = 0, z = 0): Shape { [x, y, z].forEach(v => metres('a position', v, 20)); return this._with({ pos: [x, y, z] }); }
   /** slide on the table: right, then towards you */
   nudge(dx: number, dz = 0): Shape { return this._with({ pos: [this.pos[0] + dx, this.pos[1], this.pos[2] + dz] }); }
+  /** move it up */
   lift(dy: number): Shape { return this._with({ pos: [this.pos[0], this.pos[1] + dy, this.pos[2]] }); }
   /** turn about the vertical */
   spin(a: number): Shape { return this._with({ rot: mul3(rotation([0, 1, 0], a), this.rot) }); }
@@ -117,12 +120,17 @@ export class ShapeImpl {
   /** lower it from where it is until it touches */
   restOn(...what: (Shape | Group)[]): Shape { return this.lift(-dropGap([this], solids(what))); }
 
+  /** what it is made of */
   of(m: Matter): Shape { return this._with({ matter: m }); }
+  /** a name for messages and for the Kernels tab */
   named(tag: string): Shape { return this._with({ tag }); }
 
   // ---- questions
+  /** the corners of a box around it */
   get box(): Box { return worldBox(this.node.box, this.pos, this.rot); }
+  /** the highest point above its middle */
   get top(): P3 { const q = this.pos; return [q[0], heightAt([this], q[0], q[2]), q[2]]; }
+  /** the middle of its box */
   get center(): P3 { const b = this.box; return b[0].map((x, i) => (x + b[1][i]) / 2) as P3; }
 
   /** @internal lip: the slope the tracer steps by; proved: the bound interval arithmetic can guarantee */
@@ -172,16 +180,25 @@ export class GroupImpl {
   /** @internal */ _map(f: (s: Shape) => Shape): Group { return guard(new GroupImpl(this.items.map(f)), 'a group'); }
   /** put all of it on something, over its middle, moved by dx and dz, and lowered until they touch */
   on(what: Shape | Group, dx = 0, dz = 0): Group { const c = what.center, b = this.box, m = this.center; return this.at(c[0] + dx - m[0], what.box[1][1] - b[0][1] + 0.01, c[2] + dz - m[2]).restOn(what); }
+  /** let it down until it touches */
   restOn(...what: (Shape | Group)[]): Group { const d = dropGap(this.items, solids(what)); return this._map(s => s.lift(-d)); }
+  /** move all of it there */
   at(x: number, y = 0, z = 0): Group { return this._map(s => s._with({ pos: [s.pos[0] + x, s.pos[1] + y, s.pos[2] + z] })); }
+  /** move it sideways */
   nudge(dx: number, dz = 0): Group { return this._map(s => s.nudge(dx, dz)); }
+  /** move it up */
   lift(dy: number): Group { return this._map(s => s.lift(dy)); }
+  /** turn it about the vertical */
   spin(a: number): Group { const r = rotation([0, 1, 0], a); return this._map(s => s._with({ rot: mul3(r, s.rot), pos: apply3(r, s.pos) })); }
   /** lean all of it over by `a`, towards the compass direction `dir` */
   tilt(a: number, dir = 0): Group { const r = rotation([Math.cos(dir), 0, -Math.sin(dir)], a); return this._map(s => s._with({ rot: mul3(r, s.rot), pos: apply3(r, s.pos) })); }
+  /** what all of it is made of */
   of(m: Matter): Group { return this._map(s => s.of(m)); }
+  /** the corners of a box around it */
   get box(): Box { return this.items.map(s => s.box).reduce(union); }
+  /** the highest point of its last piece */
   get top(): P3 { const b = this.box, x = this.items.at(-1)!.pos[0], z = this.items.at(-1)!.pos[2]; return [x, heightAt(this.items, x, z) || b[1][1], z]; }
+  /** the middle of its box */
   get center(): P3 { const b = this.box; return b[0].map((x, i) => (x + b[1][i]) / 2) as P3; }
   /** @internal */ _solids(): ShapeImpl[] { return this.items; }
 }

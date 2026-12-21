@@ -11,7 +11,8 @@ import type { Knob, KnobValue } from '../api/scene.ts';
 import { locOf } from '../lang/ir.ts';
 import './main.css';
 
-const fmt = (k: Knob, v: number) => { const a = Math.abs(k.max ?? v); return k.kind === 'count' ? String(v) : `${+(a < 0.5 ? (v * 1000).toPrecision(3) : v.toPrecision(3))}${k.unit ? ` ${k.unit}` : a < 0.5 ? ' mm' : ''}`; };
+// a small range that starts at 0 or above and names no unit is a length, which scenes hold in metres; unit: "" says it is not
+const fmt = (k: Knob, v: number) => { const long = k.kind === 'range' && k.unit === undefined && (k.min ?? 0) >= 0 && (k.max ?? v) < 0.5; return k.kind === 'count' ? String(v) : `${+(long ? v * 1000 : v).toPrecision(3)}${long ? ' mm' : k.unit ? ` ${k.unit}` : ''}`; };
 function KnobRow({ k, set }: { k: Knob; set: (v: KnobValue) => void }) {
   const id = `knob-${k.name}`, v = k.value;
   return <div class="knob" title={(k as any).about}>
@@ -41,7 +42,7 @@ function Kernels({ stage, loads, go }: { stage: Stage; loads: number; go: (line:
     <ul class="list">{list.map((q, i) => <li><button class={q === p ? 'on' : ''} onClick={() => setAt(i)}><b>{q.name}</b><small>{q.kind}, {q.instance.program.stats.kept} ops{q.users.length > 1 ? `, shared by ${q.users.length}` : ''}</small></button></li>)}</ul>
     <div class="code"><p class="sum">{g.stats.built} operations as written, {g.stats.kept} after optimising, {g.stats.hoisted} moved to the CPU because they only depend on the scene's numbers. {g.floats} numbers are data, so changing them does not rebuild the shader. Compiled in {g.stats.ms.toFixed(1)} ms.</p>
       <div class="seg" role="tablist">{(['WGSL', 'IR, as written', 'IR, optimised'] as const).map(n => <button role="tab" aria-selected={n === as} onClick={() => setAs(n)}>{n}</button>)}</div>
-      <pre>{lines.map((l, i) => { const v = as === 'WGSL' ? from.get(i) : null, loc: any = v ? locOf(v) : null, line = loc?.line; return <div>{as === 'WGSL' && (line && (!loc.file || String(loc.file).startsWith('scene')) ? <button class="from" title="Show in the scene" onClick={() => go(line)}>{line}</button> : <i class="from" />)}{l}</div>; })}</pre></div>
+      <pre>{lines.map((l, i) => { const v = as === 'WGSL' ? from.get(i) : null, loc: any = v ? locOf(v) : null, line = loc?.line; return <div>{as === 'WGSL' && (line && (!loc.file || String(loc.file).startsWith('scene')) ? <button class="from" title="Show in the scene" onClick={() => go(line)}>{line}</button> : <i class="from" title={line ? `${loc.file}, line ${line}` : undefined}>{line ? String(loc.file).split('.')[0] : ''}</i>)}{l}</div>; })}</pre></div>
   </div>;
 }
 function Stages({ s, stage }: { s: Status; stage: Stage }) {
