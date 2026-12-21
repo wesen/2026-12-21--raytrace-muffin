@@ -20,7 +20,7 @@ import { Griddled, callSite, settings } from '../problem.ts';
 
 export interface Drench {
   /** the dish it all stands on; it gets the puddle */ on: Shape;
-  /** where the stream goes, in turn: points [x, z] in the scene */ pour: number[][];
+  /** where the stream goes, in turn: points [x, z] in the scene, or [x, z, b] where the share b of it is melted butter */ pour: number[][];
   /** how much, in m³: ml(50) */ volume: number;
   /** how long it is poured, and how long it runs in all */ pouring?: number; seconds?: number;
   /** Pa·s, N/m, degrees, m/s */ viscosity?: number; tension?: number; angle?: number; soak?: number;
@@ -68,7 +68,7 @@ function unroll(s: ShapeImpl, others: ShapeImpl[], dx: number, flat: boolean): M
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
     const X = i * dx - h2, Z = j * dx - h2, rho = Math.hypot(X, Z) + 1e-9, id = j * n + i; if (rho > half) continue; const u = X / rho, w = Z / rho;
     let t = -0.004, r = rho; for (let s = 0; s < 60 && t < thick + 0.008; s++) {
-      r = rho; if (rho > k[0]) for (let q = 0; q < 6; q++) r = rho - ss(r) * t; if (r < 0) break; const x = u * r, z = w * r, y = top(x, z) - t, d = f(x, y, z);
+      r = rho; if (rho > k[0]) for (let q = 0; q < 6; q++) r = rho - ss(r) * Math.max(0, t); if (r < 0) break; const x = u * r, z = w * r, y = top(x, z) - t, d = f(x, y, z);
       if (d < 3e-5) { ok[id] = FREE; P[3 * id] = x; P[3 * id + 1] = y; P[3 * id + 2] = z; deep[id] = t; R[id] = [-1, 0, 1].reduce((s, a) => s + [-1, 0, 1].reduce((s, b) => s + relief(x + (a * dx) / 3, z + (b * dx) / 3), 0), 0) / 9; break; }
       t += Math.max(d * 0.62, 3e-5);
     }
@@ -99,8 +99,8 @@ function solve(things: ShapeImpl[], o: Drench): Drenched {
   /** what a drop at (x, y, z) falls on */
   const land = (f: Fall, from: number) => { for (let i = Math.min(from, things.length) - 1; i >= 0; i--) { const c = cellOf(i, f.x, f.z); if (c.r > c.M.radius * (i ? 0.985 : 1)) continue; falls[i].push(f); return; } lost += f.v; };
   // ---- the stream: a line through the points at even speed
-  const seg = o.pour.slice(1).map((p, i) => Math.hypot(p[0] - o.pour[i][0], p[1] - o.pour[i][1])), len = seg.reduce((a, b) => a + b, 0), along = (s: number) => { let i = 0; while (i < seg.length - 1 && s > seg[i]) s -= seg[i++]; const u = seg.length ? Math.min(1, s / Math.max(seg[i], 1e-9)) : 0, a = o.pour[i], b = o.pour[Math.min(i + 1, o.pour.length - 1)]; return [a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1])]; };
-  const K = 600; for (let i = 0; i < K; i++) { const u = (i + 0.5) / K, p = along(u * len), a = 6.2832 * r(), q = 0.003 * Math.sqrt(r()); land({ bucket: Math.floor((u * pouring * BUCKETS) / T), x: p[0] + q * Math.cos(a), y: 1, z: p[1] + q * Math.sin(a), v: o.volume / K, c: 0 }, things.length); }
+  const seg = o.pour.slice(1).map((p, i) => Math.hypot(p[0] - o.pour[i][0], p[1] - o.pour[i][1])), len = seg.reduce((a, b) => a + b, 0), along = (s: number) => { let i = 0; while (i < seg.length - 1 && s > seg[i]) s -= seg[i++]; const u = seg.length ? Math.min(1, s / Math.max(seg[i], 1e-9)) : 0, a = o.pour[i], b = o.pour[Math.min(i + 1, o.pour.length - 1)]; return [a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1]), (a[2] ?? 0) + u * ((b[2] ?? 0) - (a[2] ?? 0))]; };
+  const K = 1200; for (let i = 0; i < K; i++) { const u = (i + 0.5) / K, p = along(u * len), a = 6.2832 * r(), q = (p[2] > 0.3 ? 0.0012 : 0.003) * Math.sqrt(r()); land({ bucket: Math.floor((u * pouring * BUCKETS) / T), x: p[0] + q * Math.cos(a), y: 1, z: p[1] + q * Math.sin(a), v: o.volume / K, c: p[2] }, things.length); }
   const films: Film[] = new Array(things.length), sheets: Sheet[] = new Array(things.length), drips: Drip[] = [];
   for (let w = things.length - 1; w >= 0; w--) {
     const M = maps[w], { n, ok, P, ny, A, wx, wz, bend, R } = M, N = n * n, s = things[w], h = new Float64Array(N), c = new Float64Array(N), phi = new Float64Array(N), dh = new Float64Array(N), dc = new Float64Array(N), out = new Float64Array(N), outC = new Float64Array(N), ran = new Float64Array(N);

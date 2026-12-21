@@ -45,11 +45,13 @@ export class MatterImpl {
   /** light goes in, wanders about `depth` metres, and comes out elsewhere: crumb, wax, milk, skin */
   scatter(o: { depth: Field; tint?: Field }): Matter { settings('scatter', 'depth tint', o); return this._set({ depth: o.depth, inside: o.tint ?? this.look.color }); }
   /** see-through. White light has the colour `tint` after travelling `at` metres. `abbe` splits it into colours: crown
-   *  glass 59, flint glass 36, diamond 55 but with ior 2.42; smaller spreads more, and 0 leaves it out */
+   *  glass 59, flint glass 36, diamond 55 but with ior 2.42; smaller spreads more, and 0 leaves it out. On something
+   *  already see-through it changes only what it names: honey.clear({ tint: "#c8641a" }) */
   clear(o: { ior?: number; tint?: Field; at?: number; abbe?: number } = {}): Matter {
     settings('clear', 'ior tint at abbe', o);
-    if (o.tint && !o.at) throw new Griddled({ code: 'tint-where', message: 'a tint needs a depth: after how much of it does white light have this colour?', hint: 'clear({ tint: "#f0a42a", at: mm(2) })', ...callSite() });
-    return this._set({ clear: true, ior: o.ior ?? 1.5, tint: o.tint ?? '#ffffff', tintAt: o.at ?? 1, abbe: o.abbe ?? 0, rough: this.look.rough === BASE.rough ? 0 : this.look.rough });
+    const was = this.look.clear ? this.look : null;
+    if (o.tint && !o.at && !was) throw new Griddled({ code: 'tint-where', message: 'a tint needs a depth: after how much of it does white light have this colour?', hint: 'clear({ tint: "#f0a42a", at: mm(2) })', ...callSite() });
+    return this._set({ clear: true, ior: o.ior ?? was?.ior ?? 1.5, tint: o.tint ?? was?.tint ?? '#ffffff', tintAt: o.at ?? was?.tintAt ?? 1, abbe: o.abbe ?? was?.abbe ?? 0, rough: this.look.rough === BASE.rough ? 0 : this.look.rough });
   }
   /** it shines: a colour, and how strongly (1 is about as bright as white paper in the sky's light) */
   glow(c: Field, power = 1): Matter { return this._set({ glow: c, glowPower: power }); }

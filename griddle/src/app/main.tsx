@@ -22,7 +22,9 @@ function KnobRow({ k, set }: { k: Knob; set: (v: KnobValue) => void }) {
     {k.kind === 'range' || k.kind === 'count' ? <>
       <input id={id} type="range" min={k.log ? Math.log(k.min!) : k.min} max={k.log ? Math.log(k.max!) : k.max} step={k.step ?? (k.log ? 0.001 : (k.max! - k.min!) / 400)} value={k.log ? Math.log(v as number) : (v as number)} onInput={e => { const x = +e.currentTarget.value; set(k.log ? Math.exp(x) : x); }} onDblClick={() => set(k.initial)} />
       <output for={id}>{fmt(k, v as number)}</output></>
-    : k.kind === 'color' ? <><input id={id} type="color" value={v as string} onInput={e => set(e.currentTarget.value)} /><output>{v as string}</output></>
+    : k.kind === 'color' ? <><span class="tones"><input id={id} type="color" value={v as string} onInput={e => set(e.currentTarget.value)} />
+        {(k.swatches!.length > 1 || v !== k.initial) && k.swatches!.map(c => <button key={c} class="tone" style={{ background: c }} aria-pressed={c === v} aria-label={`${k.name} ${c}`} title={c === k.initial ? `${c}, as in the scene` : c} onClick={() => set(c)} />)}</span>
+      <input class="hex" type="text" spellcheck={false} maxLength={7} aria-label={`${k.name} as #rrggbb`} value={v as string} onInput={e => { const x = e.currentTarget.value.trim(); if (/^#[0-9a-f]{6}$/i.test(x)) set(x.toLowerCase()); }} onBlur={e => { e.currentTarget.value = v as string; }} /></>
     : k.kind === 'toggle' ? <input id={id} type="checkbox" checked={v as boolean} onChange={e => set(e.currentTarget.checked)} />
     : <select id={id} value={v as string} onChange={e => set(e.currentTarget.value)}>{k.options!.map(o => <option>{o}</option>)}</select>}
   </div>;

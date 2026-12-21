@@ -13,7 +13,7 @@ import type { Problem } from '../problem.ts';
 import { parseColor } from '../lang/builtins.ts';
 
 export type KnobValue = number | string | boolean;
-export interface Knob { name: string; kind: 'range' | 'count' | 'color' | 'toggle' | 'pick'; value: KnobValue; initial: KnobValue; min?: number; max?: number; step?: number; log?: boolean; unit?: string; options?: string[]; about?: string }
+export interface Knob { name: string; kind: 'range' | 'count' | 'color' | 'toggle' | 'pick'; value: KnobValue; initial: KnobValue; min?: number; max?: number; step?: number; log?: boolean; unit?: string; options?: string[]; swatches?: string[]; about?: string }
 export interface Camera { focal: number; f: number; pos: P3; look: P3; focus: P3; blades: number }
 export interface Sky { top: P3; horizon: P3; ground: P3; power: number }
 export interface Look { exposure: number | 'auto'; ev: number; tone: 'film' | 'agx' | 'plain'; warm: number; grain: number; bounces: number; caustics: 'auto' | 'photons' | 'path' | 'off'; vignette: number }
@@ -67,6 +67,7 @@ export class SceneBuilder {
   _knob<T extends KnobValue>(k: Omit<Knob, 'value'>): T {
     if (this._d.knobs.some(q => q.name === k.name)) throw new Griddled({ code: 'knob-twice', message: `there are two knobs called "${k.name}"`, ...callSite() });
     const value = this._given[k.name] !== undefined && typeof this._given[k.name] === typeof k.initial ? this._given[k.name] : k.initial;
+    if (k.kind === 'color') parseColor(value as string);
     this._d.knobs.push({ ...k, value });
     return value as T;
   }
@@ -74,8 +75,12 @@ export class SceneBuilder {
   range(name: string, o: { min: number; max: number; value: number; step?: number; log?: boolean; unit?: string; about?: string }): number { settings('range', 'min max value step log unit about', o); return this._knob({ name, kind: 'range', initial: o.value, ...o } as any); }
   /** a knob for a whole number */
   count(name: string, o: { min: number; max: number; value: number; about?: string }): number { settings('count', 'min max value about', o); return this._knob({ name, kind: 'count', initial: o.value, step: 1, ...o } as any); }
-  /** a knob for a colour */
-  color(name: string, value: string, about?: string): string { parseColor(value); return this._knob({ name, kind: 'color', initial: value, about }); }
+  /** a knob for a colour: anywhere a colour can stand, its value can. swatches are a few more to choose from with one click */
+  color(name: string, value: string, o: string | { about?: string; swatches?: string[] } = {}): string {
+    const { about, swatches = [] } = typeof o === 'string' ? { about: o } as { about?: string; swatches?: string[] } : (settings('color', 'about swatches', o), o);
+    const [initial, ...more] = [value, ...swatches].map(c => { parseColor(c); return (c.length === 4 ? `#${[...c.slice(1)].map(x => x + x).join('')}` : c).toLowerCase(); });
+    return this._knob({ name, kind: 'color', initial, swatches: [...new Set([initial, ...more])], about });
+  }
   /** a knob that is on or off */
   toggle(name: string, value: boolean, about?: string): boolean { return this._knob({ name, kind: 'toggle', initial: value, about }); }
   /** a knob with a few named choices */

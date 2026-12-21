@@ -16,3 +16,5 @@ for (const [key, off, on] of [
   assert.match(a, /^(vec3f\()?0(\.0)?[,)]?|^v\d+$/); assert.notEqual(program(off).id, program(on).id, 'both got the same code'); assert.notEqual(b, a);
 });
 test('two matters that differ only in numbers still share their code', () => assert.equal(program('.metal(0.4).rough(0.2)').id, program('.metal(1).rough(0.7)').id));
+for (const [what, off, on] of [['butter in the film', '.wet({ level: p => 0.01 * p.x, tint: "#cc8833", at: 0.002 })', '.wet({ level: p => 0.01 * p.x, tint: "#cc8833", at: 0.002, cloud: 0.5 })'], ['relief that the shape already has', '.wet({ level: p => 0.01 * p.x })', '.wet({ level: p => 0.01 * p.x, over: p => 0.0001 * p.y })']])
+  test(`${what}: a film without it was compiled before`, () => { const a = out(off, 'color'), b = out(on, 'color'); assert.notEqual(program(off).id, program(on).id, 'both got the same code'); assert.ok(a && b); });

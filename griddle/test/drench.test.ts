@@ -5,8 +5,9 @@ import { load } from '../src/api/index.ts';
 import { DONE } from '../src/api/drench.ts';
 
 const RHO = 1330, G = 9.81;
+let scene: any = null;
 function pour(things: string, o: string) {
-  load('t', `import { scene, shape, group, matter, mm, cm, ml, noise } from "griddle"; import { drench } from "griddle/pantry";
+  scene = load('t', `import { scene, shape, group, matter, mm, cm, ml, noise } from "griddle"; import { drench } from "griddle/pantry";
 export default scene("t", s => { const clay = matter("clay").color("#888888"), dish = shape.cylinder(cm(13), cm(1), mm(1)).at(0, cm(-0.5), 0).of(clay); ${things}
   s.put("all", drench(pile, { on: dish, pour: [[0, 0]], ${o} })); });`).build({});
   return [...DONE.values()].at(-1)!;
@@ -35,4 +36,12 @@ test('no syrup is made or lost, from the top cake to the dish', t => {
 });
 test('nothing flows uphill or through a wall: what is covered stays dry, and syrup falls from the rim only', () => {
   const d = [...DONE.values()].at(-1)!; for (const s of d.sheets) for (let i = 0; i < s.n ** 2; i++) { assert.ok(s.depth[i] >= 0 && s.depth[i] < 0.012, `${s.depth[i]}`); if (s.ok[i] !== 1) assert.equal(s.depth[i], 0); }
+});
+test('the surface that is drawn is the film that was solved', t => {
+  const T = 'volume: ml(30), seconds: 25, pour: [[mm(0), 0], [mm(30), mm(10)]]'; const d = pour(PILE, T); let worst = 0, n = 0;
+  // on the top cake, away from the rim: how much higher does the wet one stand than the dry one?
+  const wet = scene.solids[2], s = d.sheets[2], c = wet.pos, height = (f: (y: number) => number) => { let y = c[1] + 0.03; for (let i = 0; i < 200; i++) { const q = f(y); if (q < 1e-6) return y; y -= q * 0.9; } return NaN; };
+  for (let i = 0; i < 60; i++) { const a = i * 2.4, r = 0.024 * Math.sqrt((i + 0.5) / 60), x = r * Math.cos(a), z = r * Math.sin(a), id = Math.round((z + s.half) / s.dx) * s.n + Math.round((x + s.half) / s.dx), top = height(y => wet._dist(c[0] + x, y, c[2] + z)), deep = d.films[2].level(x, z);
+    if (s.depth[id] < 3e-4) continue; n++; worst = Math.max(worst, Math.abs(top - (c[1] + 0.007) - deep)); }
+  t.diagnostic(`${n} places, off by at most ${(worst * 1e3).toFixed(3)} mm`); assert.ok(n > 30); assert.ok(worst < 2e-5, String(worst));
 });
