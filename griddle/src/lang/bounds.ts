@@ -4,7 +4,7 @@
 // scale" by hand. It also finds divisions by zero and albedos above 1 before a pixel is drawn.
 import { tyOf } from './ir.ts';
 import type { Num, V } from './ir.ts';
-import { NOISE_LIP, NOISE_MAX, size } from './ops.ts';
+import { NOISE_LIP, NOISE_MAX, gridOf, size } from './ops.ts';
 
 export interface Bound { lo: number[]; hi: number[]; lip: number }
 export interface BoundEnv { p: [number[], number[]]; slots: Num[]; in?: Record<string, [number, number]> }
@@ -78,6 +78,7 @@ export function bounds(roots: V[], env: BoundEnv, note?: (code: string, v: V) =>
       case 'length': { const m = mag(x), l = x.lo.map((q, i) => (q > 0 ? q : x.hi[i] < 0 ? -x.hi[i] : 0)); return { lo: [Math.hypot(...l)], hi: [Math.hypot(...m)], lip: x.lip }; }
       case 'dot': { let lo = 0, hi = 0; for (let i = 0; i < x.lo.length; i++) { const c = corners(i, (p, q) => p * q); lo += c[0]; hi += c[1]; } return { lo: [lo], hi: [hi], lip: times(Math.hypot(...mag(y)), L[0]) + times(Math.hypot(...mag(x)), L[1]) }; }
       case 'noise': return { lo: [-NOISE_MAX], hi: [NOISE_MAX], lip: NOISE_LIP * L[0] };
+      case 'chart': { const g = gridOf(x.lo[0]); return g ? { lo: [g.lo], hi: [g.hi], lip: g.lip * Math.hypot(L[1], L[2]) } : { lo: [-INF], hi: [INF], lip: INF }; }
       case 'cell': return { lo: [0, 0, 0], hi: [1, 1, 1], lip: L[0] ? INF : 0 };
       case 'bound': return { ...x, lip: Math.min(x.lip, at.lip * L[1]) };
       case 'lt': case 'le': case 'gt': case 'ge': case 'eq': case 'ne': case 'and': case 'or': case 'not': return { lo: [0], hi: [1], lip: Math.max(...L) ? INF : 0 };

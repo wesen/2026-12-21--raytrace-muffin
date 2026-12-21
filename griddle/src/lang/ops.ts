@@ -50,7 +50,7 @@ export const LANES: Record<string, Lane> = {
 };
 
 /** roughly what an op costs on a GPU, in additions of one component. For comparing programs, not for predicting time */
-export const COST: Record<string, number> = { const: 0, in: 0, bound: 0, vec: 0, splat: 0, swz: 0, slot: 1, div: 3, sqrt: 3, length: 6, dot: 4, cross: 6, rem: 4, exp: 6, log: 6, pow: 12, sin: 8, cos: 8, tan: 14, asin: 12, acos: 12, atan: 12, atan2: 16, smoothstep: 6, mix: 2, noise: 170, noiseg: 170, noisehv: 330, cell: 30 };
+export const COST: Record<string, number> = { const: 0, in: 0, bound: 0, vec: 0, splat: 0, swz: 0, slot: 1, div: 3, sqrt: 3, length: 6, dot: 4, cross: 6, rem: 4, exp: 6, log: 6, pow: 12, sin: 8, cos: 8, tan: 14, asin: 12, acos: 12, atan: 12, atan2: 16, smoothstep: 6, mix: 2, noise: 170, noiseg: 170, chart: 60, chartg: 60, noisehv: 330, cell: 30 };
 
 // ---------------------------------------------------------------- noise
 // Gradient noise over an integer hash. The hash is pcg3d (Jarzynski and Olano 2020) on 32-bit integers, so the CPU and
@@ -105,8 +105,55 @@ export function cell(x: number, y: number, z: number): [number, number, number] 
 export const NOISE_MAX = 1.5;
 export const NOISE_LIP = 4.8;
 
+// ---------------------------------------------------------------- charts
+// A chart is a grid of numbers over a rectangle: something a scene has computed, such as how deep the syrup lies. A kernel
+// reads it as a quadratic B-spline, so the value and its slope are both continuous. In the code a chart is one number: its id
+// on the CPU, and on the GPU the place in the slot buffer where assemble.ts has put it.
+export interface Grid { id: number; nx: number; ny: number; x0: number; y0: number; h: number; data: Float32Array; lo: number; hi: number; /** the steepest slope between neighbours */ lip: number }
+const GRIDS = new Map<number, WeakRef<Grid>>(); let nextGrid = 1;
+/** the numbers of the grid run along x first; (x0, y0) is the first one's place */
+export function makeGrid(nx: number, ny: number, x0: number, y0: number, h: number, data: Float32Array): Grid {
+  let lo = Infinity, hi = -Infinity, dx = 0, dy = 0;
+  for (let j = 0, k = 0; j < ny; j++) for (let i = 0; i < nx; i++, k++) {
+    const v = data[k]; if (v < lo) lo = v; if (v > hi) hi = v;
+    if (i) dx = Math.max(dx, Math.abs(v - data[k - 1])); if (j) dy = Math.max(dy, Math.abs(v - data[k - nx]));
+  }
+  const g = { id: nextGrid++, nx, ny, x0, y0, h, data, lo, hi, lip: Math.hypot(dx, dy) / h };
+  GRIDS.set(g.id, new WeakRef(g)); if (nextGrid % 64 === 0) for (const [k, r] of GRIDS) if (!r.deref()) GRIDS.delete(k);
+  return g;
+}
+export const gridOf = (id: number): Grid | undefined => GRIDS.get(id)?.deref();
+/** value and slope of a chart at (x, y): [v, dv/dx, dv/dy]. Outside it goes on as it was at the border */
+export function chart3(id: number, x: number, y: number): [number, number, number] {
+  const g = gridOf(id); if (!g) return [0, 0, 0];
+  const u = Math.min(g.nx - 1, Math.max(0, (x - g.x0) / g.h)), v = Math.min(g.ny - 1, Math.max(0, (y - g.y0) / g.h)), i = Math.floor(u + 0.5), j = Math.floor(v + 0.5), f = u - i, e = v - j;
+  const wx = [0.5 * (0.5 - f) ** 2, 0.75 - f * f, 0.5 * (0.5 + f) ** 2], dx = [f - 0.5, -2 * f, f + 0.5], wy = [0.5 * (0.5 - e) ** 2, 0.75 - e * e, 0.5 * (0.5 + e) ** 2], dy = [e - 0.5, -2 * e, e + 0.5];
+  let a = 0, b = 0, c = 0;
+  for (let q = 0; q < 3; q++) for (let p = 0; p < 3; p++) {
+    const s = g.data[Math.min(g.ny - 1, Math.max(0, j + q - 1)) * g.nx + Math.min(g.nx - 1, Math.max(0, i + p - 1))];
+    a += wx[p] * wy[q] * s; b += dx[p] * wy[q] * s; c += wx[p] * dy[q] * s;
+  }
+  const inX = (x - g.x0) / g.h === u ? 1 : 0, inY = (y - g.y0) / g.h === v ? 1 : 0;
+  return [a, (b / g.h) * inX, (c / g.h) * inY];
+}
+/** a chart in the slot buffer: nx, ny, x0, y0, 1/h, then its numbers */
+export const CHART_WGSL = /* wgsl */ `
+fn chart3(at: f32, x: f32, y: f32) -> vec3f {
+  let o = u32(at); let n = vec2f(S[o], S[o + 1u]); let r = (vec2f(x, y) - vec2f(S[o + 2u], S[o + 3u])) * S[o + 4u];
+  let u = clamp(r, vec2f(0.0), n - 1.0); let i = floor(u + 0.5); let f = u - i; let inside = select(vec2f(0.0), vec2f(1.0), r == u);
+  let a = 0.5 - f; let b = 0.5 + f; let wx = vec3f(0.5 * a.x * a.x, 0.75 - f.x * f.x, 0.5 * b.x * b.x); let wy = vec3f(0.5 * a.y * a.y, 0.75 - f.y * f.y, 0.5 * b.y * b.y);
+  let dx = vec3f(-a.x, -2.0 * f.x, b.x); let dy = vec3f(-a.y, -2.0 * f.y, b.y); var s = vec3f(0.0); let m = vec2i(n) - 1; let c = vec2i(i); let w = i32(n.x);
+  let X = clamp(vec3i(c.x - 1, c.x, c.x + 1), vec3i(0), vec3i(m.x));
+  for (var q = 0; q < 3; q++) {
+    let row = i32(o) + 5 + clamp(c.y + q - 1, 0, m.y) * w; let v = vec3f(S[row + X.x], S[row + X.y], S[row + X.z]);
+    let p = dot(wx, v); s += vec3f(p * wy[q], dot(dx, v) * wy[q], p * dy[q]);
+  }
+  return vec3f(s.x, s.yz * inside * S[o + 4u]);
+}
+`;
+
 /** helpers the generated CPU code calls */
-export const H = { noised, noisehv, cell, smoothstep: LANES.smoothstep.js as (a: number, b: number, x: number) => number };
+export const H = { noised, noisehv, chart3, cell, smoothstep: LANES.smoothstep.js as (a: number, b: number, x: number) => number };
 
 export const NOISE_WGSL = /* wgsl */ `
 fn pcg3(v0: vec3u) -> vec3u {

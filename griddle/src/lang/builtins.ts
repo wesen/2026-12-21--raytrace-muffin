@@ -1,6 +1,7 @@
 // builtins.ts — the functions a kernel can call by name. Each works twice: called from build-time JavaScript it computes
 // (on numbers and arrays); called inside a kernel lambda the front end recognises the function object and emits an op.
-import { H, LANES } from './ops.ts';
+import { H, LANES, chart3, makeGrid } from './ops.ts';
+import type { Grid } from './ops.ts';
 import { lanes } from './ir.ts';
 import type { Num } from './ir.ts';
 import { Griddled } from '../problem.ts';
@@ -35,6 +36,16 @@ export const fbm = mark('fbm', (p: number[], o: { size?: number; octaves?: numbe
 });
 /** three random numbers, constant over each cell of width `size` */
 export const cells = mark('cells', (p: number[], o: { size?: number } = {}) => H.cell(p[0] / (o.size ?? 1), p[1] / (o.size ?? 1), p[2] / (o.size ?? 1)));
+
+export interface Chart extends Grid { (x: number, y: number): number }
+/** numbers over a rectangle as a function (x, y) => value, smooth between them. Kernels can call it */
+export const chartOf = (g: Grid): Chart => mark('chart', Object.assign((x: number, y: number) => chart3(g.id, x, y)[0], g)) as any;
+/** compute something once on a grid and use it in any kernel: chart(width, cells, (x, z) => value), over the middle; h(p.x, p.z) reads it */
+export function chart(width: number, cells: number, f: (x: number, y: number) => number): Chart {
+  const n = Math.max(3, Math.round(cells)), h = width / (n - 1), data = new Float32Array(n * n);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) data[j * n + i] = f(i * h - width / 2, j * h - width / 2);
+  return chartOf(makeGrid(n, n, -width / 2, -width / 2, h, data));
+}
 
 // Units: SI in, SI out, plain numbers. mm(16) * 0.45 is just arithmetic.
 export const UNITS: Record<string, [number, number]> = { mm: [1e-3, 0], cm: [1e-2, 0], m: [1, 0], um: [1e-6, 0], ml: [1e-6, 0], sec: [1, 0], ms: [1e-3, 0], watt: [1, 0], deg: [Math.PI / 180, 0], degC: [1, 273.15], kelvin: [1, 0] };

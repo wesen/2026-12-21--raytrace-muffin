@@ -27,6 +27,8 @@ export interface Program {
   slots: OutSlot[];
   given: Slot[];
   at: number[];
+  /** which of its numbers are ids of charts: assemble.ts replaces them by where the chart lies in the buffer */
+  charts: number[];
   floats: number;
   roots: V[];
   code: { lines: string[]; out: string[]; map: { line: number; v: V }[] };
@@ -96,9 +98,10 @@ export function compile(root: object, kind: string, label: string, emit: Emit): 
     const fn = mod.fn('kernel'), roots = [...fn.entry.terminator.args] as V[];
     const { at, floats } = layout(slots.map(s => s.ty));
     const code = wgslBody(roots, at, { p: 'p', n: 'n', age: 'age', u: 'u' });
+    const isChart = (v: any) => v.kind === 'slot' && kb.slots[v.attrs.ix].path.length > 1 && kb.slots[v.attrs.ix].path.at(-1) === 'id';
     let js: any;
     program = {
-      key, label, slots, given: kb.slots, at, floats, roots, code,
+      key, label, slots, given: kb.slots, at, floats, charts: slots.flatMap((q, i) => (isChart(q.from) ? [at[i]] : [])), roots, code,
       id: hash(code.lines.join('\n') + '|' + code.out.join('|')),
       before, after: String(fn),
       stats: { built, kept: fn.values().length, hoisted, ms: performance.now() - t0, cost: roots.map(costOf) },

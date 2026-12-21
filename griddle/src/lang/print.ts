@@ -15,6 +15,7 @@ export function wgslBody(roots: V[], slotAt: number[], inputs: Record<string, st
   const names = new Map<V, string>(), lines: string[] = [], map: { line: number; v: V }[] = [], lattice = new Map<string, string>();
   // a noise's value and gradient come out of one walk around its lattice cell, so both read one result
   const walk = (p: string, v: V): string => { let n = lattice.get(p); if (!n) { n = `n${lattice.size}`; lattice.set(p, n); lines.push(`let ${n}: vec4f = noised(${p});`); map.push({ line: lines.length - 1, v }); } return n; };
+  const look = (a: string[], v: V): string => { const p = `chart3(${a.join(', ')})`; let n = lattice.get(p); if (!n) { n = `c${lattice.size}`; lattice.set(p, n); lines.push(`let ${n}: vec3f = ${p};`); map.push({ line: lines.length - 1, v }); } return n; };
   const S = (k: number) => `S[o + ${k}u]`;
   const ref = (v: V): string => {
     const at = (v as any).attrs;
@@ -36,6 +37,7 @@ export function wgslBody(roots: V[], slotAt: number[], inputs: Record<string, st
       case 'vec': case 'splat': return `${WGSL_TY[ty]}(${a.join(', ')})`;
       case 'swz': return `${a[0]}.${at.of}`;
       case 'dot': case 'cross': case 'length': return `${v.kind}(${a.join(', ')})`;
+      case 'chart': return `${look(a, v)}.x`; case 'chartg': return `${look(a, v)}.yz`;
       case 'noise': return `${walk(a[0], v)}.x`; case 'noiseg': return `${walk(a[0], v)}.yzw`; case 'noisehv': return `noisehv(${a[0]}, ${a[1]})`; case 'cell': return `cell3(${a[0]})`;
     }
     return LANES[v.kind].wgsl(...a);
@@ -48,6 +50,7 @@ export function jsFunction(root: V, slotAt: number[]): (x: number, y: number, z:
   const lines: string[] = [], names = new Map<V, string[]>(), lattice = new Map<string, string>();
   let k = 0;
   const walk = (p: string) => { let n = lattice.get(p); if (!n) { n = tmp(`H.noised(${p})`); lattice.set(p, n); } return n; };
+  const look = (a: string[][]) => { const p = `H.chart3(${a.map(q => q[0]).join(', ')})`; let n = lattice.get(p); if (!n) { n = tmp(p); lattice.set(p, n); } return n; };
   const tmp = (e: string) => { const n = `t${k++}`; lines.push(`const ${n} = ${e};`); return n; };
   const ref = (v: V): string[] => { let r = names.get(v); if (!r) { r = go(v); names.set(v, r); } return r; };
   const go = (v: V): string[] => {
@@ -65,6 +68,7 @@ export function jsFunction(root: V, slotAt: number[]): (x: number, y: number, z:
       case 'dot': return [tmp(a[0].map((q, i) => `${q} * ${a[1][i]}`).join(' + '))];
       case 'cross': return [[1, 2], [2, 0], [0, 1]].map(([i, j]) => tmp(`${a[0][i]} * ${a[1][j]} - ${a[0][j]} * ${a[1][i]}`));
       case 'length': return [tmp(`Math.sqrt(${a[0].map(q => `${q} * ${q}`).join(' + ')})`)];
+      case 'chart': return [tmp(`${look(a)}[0]`)]; case 'chartg': { const t = look(a); return [`${t}[1]`, `${t}[2]`]; }
       case 'noise': return [tmp(`${walk(a[0].join(', '))}[0]`)];
       case 'noiseg': { const t = walk(a[0].join(', ')); return [1, 2, 3].map(i => `${t}[${i}]`); }
       case 'noisehv': { const t = tmp(`H.noisehv(${a[0].join(', ')}, [${a[1].join(', ')}])`); return [0, 1, 2].map(i => `${t}[${i}]`); }

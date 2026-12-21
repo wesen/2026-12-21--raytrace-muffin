@@ -84,6 +84,7 @@ function tangents(b: any, root: V, u: V | null): D {
       case 'length': { let s: V | null = null; for (let i = 0; i < size(tyOf(x)); i++) s = plus(s, scale(at(dx, i)!, c(x, i))); return s && [scale(s, b.div(k(1), b.max(v, k(1e-9), F), F))]; }
       case 'noise': { const g = b.noiseg(x, { ty: 'v3' }); let s: V | null = null; for (let i = 0; i < 3; i++) s = plus(s, scale(at(dx, i)!, c(g, i))); return s && [s]; }
       case 'noiseg': { if (!u) throw new NoGradient(v.kind); const h = b.noisehv(x, b.vec(...[0, 1, 2].map(i => at(dx, i) ?? zero()), { ty: 'v3' }), { ty: 'v3' }); return [0, 1, 2].map(i => c(h, i)); }
+      case 'chart': { const g = b.chartg(x, y, z, { ty: 'v2' }); return [plus(at(dy, 0) && scale(at(dy, 0)!, c(g, 0)), at(dz, 0) && scale(at(dz, 0)!, c(g, 1)))]; }
       case 'cross': return [[1, 2], [2, 0], [0, 1]].map(([i, j]) => { const t = (p: V | null, q: V) => p && scale(p, q), s = plus(plus(t(at(dx, i), c(y, j)), t(at(dy, j), c(x, i))), plus(t(at(dx, j), c(y, i)), t(at(dy, i), c(x, j))) && b.neg(plus(t(at(dx, j), c(y, i)), t(at(dy, i), c(x, j))), V3)); return s ?? zero(); });
       case 'cell': return null; // constant inside each cell
     }

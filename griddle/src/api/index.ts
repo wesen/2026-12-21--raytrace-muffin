@@ -1,5 +1,5 @@
 // index.ts — everything a scene file can import from "griddle"
-import { FIELD, units } from '../lang/builtins.ts';
+import { FIELD, chart, units } from '../lang/builtins.ts';
 import { runModule } from '../lang/instrument.ts';
 import { Griddled } from '../problem.ts';
 import type { Problem } from '../problem.ts';
@@ -14,7 +14,7 @@ import { settlePile } from './settle.ts';
 import { PANTRY_SOURCE } from './pantry.ts';
 import { PATTERNS_SOURCE } from './patterns.ts';
 
-export const GRIDDLE = { ...FIELD, ...units, shape, group, curve, matter, light, liquid, scene, pile, scatter, row, around, asset, rng, settlePile };
+export const GRIDDLE = { ...FIELD, ...units, chart, shape, group, curve, matter, light, liquid, scene, pile, scatter, row, around, asset, rng, settlePile };
 let patterns: Record<string, unknown> | null = null;
 /** functions of a point for colour, roughness and relief */
 export const PATTERNS = (): Record<string, unknown> => (patterns ??= runModule('patterns.scene.js', PATTERNS_SOURCE, { griddle: GRIDDLE }));

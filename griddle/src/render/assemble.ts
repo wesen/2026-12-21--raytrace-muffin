@@ -8,7 +8,8 @@ import type { MatterImpl } from '../api/matter.ts';
 import { hash } from '../lang/program.ts';
 import type { Instance, Program } from '../lang/program.ts';
 import { wgslBody } from '../lang/print.ts';
-import { NOISE_WGSL } from '../lang/ops.ts';
+import { CHART_WGSL, NOISE_WGSL, gridOf } from '../lang/ops.ts';
+import type { Grid } from '../lang/ops.ts';
 import { FIELD, STRUCTS, TRACER } from './kernel.ts';
 import type { Problem } from '../problem.ts';
 
@@ -46,16 +47,25 @@ const worthBaking = (p: Program): boolean => p.stats.kept > 60 && /\bnoise/.test
 const GREY = matter('grey').color('#b8b4ac').rough(0.6);
 const lumOK = (x: number[]) => Math.max(...x) <= 1.0001;
 
+/** the charts behind the slots, each once; a slot that names a chart by its id now says where it lies */
+function withCharts(slots: number[], charts: { at: number; grid: Grid }[]): Float32Array {
+  const place = new Map<Grid, number>(); let end = slots.length;
+  for (const c of charts) { if (!place.has(c.grid)) { place.set(c.grid, end); end += 5 + c.grid.data.length; } slots[c.at] = place.get(c.grid)!; }
+  const all = new Float32Array(Math.max(1, end)); all.set(slots);
+  for (const [g, at] of place) { all.set([g.nx, g.ny, g.x0, g.y0, 1 / g.h], at); all.set(g.data, at + 5); }
+  return all;
+}
+
 export function assemble(d: SceneData): Assembled {
   const sdfs = new Map<string, { k: number; p: Program }>(), mats = new Map<string, { k: number; p: Program }>();
-  const slots: number[] = [], problems: Problem[] = [];
+  const charts: { at: number; grid: Grid }[] = [], slots: number[] = [], problems: Problem[] = [];
   const programs = new Map<string, Assembled['programs'][number]>();
   const use = (kind: 'shape' | 'matter', i: Instance, user: string) => {
     const table = kind === 'shape' ? sdfs : mats; let e = table.get(i.program.id);
     if (!e) { e = { k: table.size, p: i.program }; table.set(i.program.id, e); }
     const key = kind + i.program.id, seen = programs.get(key);
     if (seen) { if (!seen.users.includes(user)) seen.users.push(user); } else programs.set(key, { kind, name: kind === 'matter' ? i.program.label : user, instance: i, users: [user] });
-    const base = slots.length; slots.push(...i.data); return { k: e.k, base };
+    const base = slots.length; slots.push(...i.data); for (const k of i.program.charts) if (gridOf(i.data[k])) charts.push({ at: base + k, grid: gridOf(i.data[k])! }); return { k: e.k, base };
   };
   const n = Math.min(d.solids.length, MAX_OBJECTS), targets: number[][] = [];
   if (d.solids.length > MAX_OBJECTS) problems.push({ code: 'too-many', severity: 'warning', message: `${d.solids.length} solids: only the first ${MAX_OBJECTS} are drawn` });
@@ -111,7 +121,7 @@ export function assemble(d: SceneData): Assembled {
 
   const S = [...sdfs.values()], M = [...mats.values()];
   const pick = (name: string, args: string, call: string, ty: string, none: string, list: { k: number }[]) => `fn ${name}(id: u32, ${args}) -> ${ty} {\n  switch id {\n${list.map(e => `    case ${e.k}u: { return ${call.replaceAll('_ID', `_${e.k}`)}; }`).join('\n')}\n    default: { return ${none}; }\n  }\n}\n`;
-  const field = NOISE_WGSL + S.map(e => sdfText(e.p, e.k)).join('') + pick('sdfD', 'p: vec3f, o: u32', 'sdf_ID(p, o)', 'f32', '1e3', S);
+  const field = NOISE_WGSL + (charts.length ? CHART_WGSL : '') + S.map(e => sdfText(e.p, e.k)).join('') + pick('sdfD', 'p: vec3f, o: u32', 'sdf_ID(p, o)', 'f32', '1e3', S);
   const shader = STRUCTS + /* wgsl */ `
 @group(0) @binding(0) var<uniform> U: Uni;
 @group(0) @binding(1) var<storage, read> S: array<f32>;
@@ -128,7 +138,7 @@ export function assemble(d: SceneData): Assembled {
 ` + field + pick('sdfG', 'p: vec3f, o: u32', 'grad_ID(p, o)', 'vec3f', 'vec3f(0.0, 1.0, 0.0)', S)
     + M.map(e => matText(e.p, e.k)).join('') + `fn noMat() -> Mat { var m: Mat; return m; }\n` + pick('matAt', 'p: vec3f, n: vec3f, age: f32, o: u32', 'mat_ID(p, n, age, o)', 'Mat', 'noMat()', M)
     + `fn roughOf(i: i32) -> f32 { if (i == 1000) { return 0.0; } return bitcast<f32>(OBJ[i].fl.y); }\n` + FIELD + TRACER;
-  return { field, shader, key: hash(shader), slots: new Float32Array(slots.length ? slots : [0]), objects: buf, lights: L, nObjects: n, nLights: d.lights.length, targets, bakes: [...bakes.values()], programs: [...programs.values()], liquid, problems, obstacles: d.solids.slice(0, n) };
+  return { field, shader, key: hash(shader), slots: withCharts(slots, charts), objects: buf, lights: L, nObjects: n, nLights: d.lights.length, targets, bakes: [...bakes.values()], programs: [...programs.values()], liquid, problems, obstacles: d.solids.slice(0, n) };
 }
 import { parseColor } from '../lang/builtins.ts';
 const colorOf = (c: unknown): number[] => (typeof c === 'string' ? parseColor(c) : Array.isArray(c) ? c : [1, 1, 1]);

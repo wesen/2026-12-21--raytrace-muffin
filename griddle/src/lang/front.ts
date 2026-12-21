@@ -307,6 +307,10 @@ export class KernelBuilder {
     if ('local' in f) return this.inline(n, f.owner, f.local, args, this.frame.path, f.scope);
     if ('host' in f && typeof f.host === 'function') {
       const b = builtinName(f.host);
+      if (b === 'chart') { // the grid itself is a number of the scene, like any other: which one it is does not change the code
+        if (args.length !== 2) this.fail(n, 'arguments', `${this.nameOf(f.path)} is a chart: give it two numbers, the place in it`);
+        return { v: this.op('chart', [this.val({ host: (f.host as any).id, path: [...f.path, 'id'] }, n), this.val(args[0], n), this.val(args[1], n)], { ty: 'f' }) };
+      }
       if (b) return this.builtin(n, b, args, this.nameOf(f.path));
       const l = lambdaOf(f.host);
       if (l) return this.inline(n, l, l.node, args, f.path, null);
