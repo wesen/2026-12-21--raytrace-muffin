@@ -1,3 +1,21 @@
+---
+Title: Can an app verb take a file name?
+Ticket: GRIDDLE-001
+Status: active
+Topics:
+    - griddle
+    - workbench
+DocType: reference
+Intent: long-term
+Owners: []
+RelatedFiles: []
+ExternalSources: []
+Summary: "jsverbs supports file arguments, slop refuses them; how slop could read a file safely itself."
+LastUpdated: 2026-12-21T17:30:00-05:00
+WhatFor: "Deciding whether and how slop verbs should accept file names."
+WhenToUse: "When changing slop's app verbs."
+---
+
 # Can an app verb take a file name?
 
 Not today. A slop verb gets file contents through stdin or as text in a flag. go-go-goja's jsverbs does support file arguments, and slop switches them off. They can be brought back safely if slop reads the file itself, from a path that the person typed, and hands the verb only the contents.

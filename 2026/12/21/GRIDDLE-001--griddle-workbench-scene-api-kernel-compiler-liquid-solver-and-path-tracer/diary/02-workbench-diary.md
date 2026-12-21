@@ -604,3 +604,84 @@ The user asked for a page to follow the work on. A subagent finished and tested 
 
 ### Technical details
 - The page is on the user's slop server at `/griddle`. The host name is not in the repository.
+
+## Step 13: The guide, a careful reader, and light that varnish lost
+
+The implementation guide is written, around one small scene that is followed from its text to the pixel. A test reader who had
+seen neither the code nor this diary read it first without, then with the source. The report held 15 errors and 15 places
+where a newcomer would stop. Some of the errors were not in the guide but in the code it described.
+
+While looking into a speckled thumbnail I compared three ways to find bent light, and photon mapping was darker than path
+tracing. My first series of ten measurements showed nothing wrong. The scene that did had a varnished table, which the test
+scenes and my series lacked.
+
+### Prompt Context
+
+**User prompt (verbatim):** "are you continuing to push to griddle slop app?"
+
+and shortly after: "write this down in AGENTS.md (alongside other things you think are useful to remember)"
+
+The guide itself belongs to the request quoted in step 1.
+
+**Assistant interpretation:** Post while working, not only at the end, and make that a rule that later sessions find.
+
+**Inferred user intent:** Follow the work without having to ask.
+
+**Commits (code):** 5d025cf (AGENTS.md, the example's preset), 4cea844 (varnish), c0e006a (settings and reference)
+
+### What I did
+- Wrote `design-doc/02-griddle-implementation-guide-for-new-contributors.md` and the preset `basic-bumpy`.
+- Had a fresh agent review the draft, checked its corrections against the code, and worked them in.
+- Wrote `AGENTS.md`: the picture log first, then what cost time so far.
+- `src/render/kernel.ts`: photons keep the cosine they arrived with, `gathered` takes off what a coat reflects, and a path
+  carries `own`, the part of its last bounce that the photon map does not hold.
+- `settings` moved to `src/problem.ts` and is now called by coat, sheen, scatter, clear, wet, flow, cool, range, count and
+  `scatter()`.
+- `reference()` in `scripts/build.mjs` finds the verbs it lost, and the constructors of `shape` and `light`.
+- New `test/api.test.ts`; a fourth scene in the photon test; `render.ts` creates its output folder.
+- Gave the note about slop verbs frontmatter and a number: `reference/01-slop-verbs-file-arguments.md`.
+
+### Why
+- A path that had met something matt and then glass ignored the lamp, since the photon map holds that light. The map holds
+  only the matt part. What a varnish mirrored of the lamp was counted by nobody.
+
+### What worked
+- Varnished floor, photons against paths: -9.63% before, -0.30% after. With five seeds each: -0.08% ± 0.22% (ball) and
+  -0.04% ± 0.30% (lumpy glass).
+- The new test on the old shader: -8.63%, -9.49%, -9.20%, and about -36% in the brightest twentieth. On the new one: -0.05%.
+- `test/render.test.ts` 7 of 7, `test/api.test.ts` 3 of 3, and all 66 presets build with the stricter settings.
+
+### What didn't work
+- `Expected a semicolon` (`ERR_INVALID_TYPESCRIPT_SYNTAX`) at `kernel.ts:466`: a comment with backticks inside the template
+  literal that holds the shader.
+- `DOMException [AbortError]` twice, in scripts that ran while another job used the GPU. The same command ran fine afterwards.
+- Three renders of the syrup scene in one command took longer than two minutes, mostly simulation. A still blob showed the
+  same fault in seconds.
+- I thought the glow was still too dim after the fix. Measured in linear light it was not: 0.329 against 0.326.
+
+### What I learned
+- The tests for photons all stood on chalk. A comparison of two methods proves nothing about cases that are not in it.
+- Proved slopes for the pancakes are infinite today, not 6.3 as I remembered. Only the measured slope makes them drawable.
+
+### What was tricky to build
+- The two halves have to add up exactly. `gathered` uses the reflection of the coat as seen from the eye, and
+  `evalSurface` uses it at the half angle. `own` therefore subtracts what the map used, not what `evalSurface` calls matt. It
+  can be slightly negative in places, and the sum is still right.
+
+### What warrants a second pair of eyes
+- `own` survives a bounce off polished metal, because the light still belongs to the last surface that was not a mirror.
+
+### What should be done in the future
+- Check the options of pantry assets, such as `pancake({ raduis })`, which still pass silently.
+- Find out why the proof for the pancakes is infinite.
+- The golden speckles of small lamps in varnish far out of focus.
+
+### Code review instructions
+- Start with `radiance` in `src/render/kernel.ts`, at `var own`, then `gathered`.
+- `cd griddle && node --test test/render.test.ts`, and `node --test test/api.test.ts`.
+
+### Technical details
+```
+own = (f - matt) / f
+matt = color (1-metal) (1-F) (1-Fc) (1 - coat F(wi)) cos / pi
+```
