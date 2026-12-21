@@ -17,21 +17,21 @@ export class Engine {
   exposure = 1; metered = false; shaderErrors: string[] = []; problems: Problem[] = [];
   cam: { pos: number[]; look: number[] } | null = null; // an orbiting viewer, instead of the scene's own camera
   private pipes = new Map<string, Promise<GPUComputePipeline>>(); private b: Record<string, GPUBuffer> = {}; private out!: GPUTexture; private none: GPUTexture; private smp: GPUSampler;
-  private group: GPUBindGroup | null = null; private trace!: GPUComputePipeline; private frame = 0;
+  private group: GPUBindGroup | null = null; private trace!: GPUComputePipeline; private shoot: GPUComputePipeline | null = null; private shootGroup: GPUBindGroup | null = null; private frame = 0;
   constructor(dev: GPUDevice) {
     this.dev = dev; this.smp = dev.createSampler({ magFilter: 'linear', minFilter: 'linear' });
     this.none = dev.createTexture({ size: [1, 1, 1], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING });
   }
-  pipeline = (code: string, label: string): Promise<GPUComputePipeline> => {
-    let p = this.pipes.get(code);
+  pipeline = (code: string, label: string, entryPoint = 'main'): Promise<GPUComputePipeline> => {
+    const key = entryPoint + code; let p = this.pipes.get(key);
     if (!p) {
       p = (async () => {
         const module = this.dev.createShaderModule({ code, label }), info = await module.getCompilationInfo();
         const bad = info.messages.filter(m => m.type === 'error');
         if (bad.length) { const lines = code.split('\n'); throw new Error(`${label}: ${bad.slice(0, 4).map(m => `line ${m.lineNum}: ${m.message}\n    ${lines[m.lineNum - 1]?.trim().slice(0, 160)}`).join('\n')}`); }
-        return this.dev.createComputePipelineAsync({ label, layout: 'auto', compute: { module, entryPoint: 'main' } });
+        return this.dev.createComputePipelineAsync({ label, layout: 'auto', compute: { module, entryPoint } });
       })();
-      this.pipes.set(code, p); p.catch(() => this.pipes.delete(code));
+      this.pipes.set(key, p); p.catch(() => this.pipes.delete(key));
       if (this.pipes.size > 80) this.pipes.delete(this.pipes.keys().next().value!);
     }
     return p;
@@ -41,6 +41,7 @@ export class Engine {
     if (!b || b.size < size) { b?.destroy(); b = this.b[name] = this.dev.createBuffer({ label: name, size, usage: usage | GPUBufferUsage.COPY_DST }); this.group = null; }
     this.dev.queue.writeBuffer(b, 0, data as any); return b;
   }
+  private storage(name: string, size: number): void { if (this.b[name]?.size === size) return; this.b[name]?.destroy(); this.b[name] = this.dev.createBuffer({ label: name, size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC }); this.group = null; }
   resize(w: number, h: number): void {
     if (w === this.w && h === this.h) return;
     this.w = w; this.h = h;
@@ -53,7 +54,9 @@ export class Engine {
   async load(d: SceneData): Promise<LoadReport> {
     const t0 = performance.now(), a = assemble(d), reused = this.asm?.shader === a.shader;
     const p = plan(d, a);
-    this.trace = await this.pipeline(a.shader, 'tracer');
+    const mapped = d.look.shadows === 'photons' && d.lights.length > 0 && (a.targets.length > 0 || !!a.liquid?.med[3]);
+    [this.trace, this.shoot] = await Promise.all([this.pipeline(a.shader, 'tracer'), mapped ? this.pipeline(a.shader, 'photons', 'photons') : null]);
+    this.storage('grid', mapped ? 262144 * 9 * 4 : 16); this.storage('pho', mapped ? 131072 * 48 : 16);
     let simulated: LoadReport['simulated'] = 'none';
     if (!p) { this.run?.destroy(); this.run = null; } else if (this.run?.plan.key === p.key) simulated = 'kept'; else { const next = await LiquidRun.create(this.dev, p, a, this.pipeline); this.run?.destroy(); this.run = next; simulated = 'restarted'; }
     this.data = d; this.asm = a; this.problems = [...a.problems, ...(p?.problems ?? [])];
@@ -75,11 +78,14 @@ export class Engine {
     const pos = this.cam?.pos ?? c.pos, look = this.cam?.look ?? c.look, z = V.norm(V.sub(look, pos)), x = V.norm(V.cross(z, [0, 1, 0])), y = V.cross(x, z);
     const s = Math.max(c.focal * 1.05, V.dot(V.sub(c.focus, pos), z)), image = (c.focal * s) / (s - c.focal);
     u.set([this.w, this.h, this.frame, this.seed, ...pos, c.focal / (2 * c.f), ...x, 0.018 / image, ...y, s, ...z, c.blades], 0);
-    const k = d.sky.power; u.set([...d.sky.top.map(v => v * k), L.bounces, ...d.sky.horizon.map(v => v * k), L.shadows === 'straight' ? 1 : 0, ...d.sky.ground.map(v => v * k), 12 / Math.max(this.exposure, 1e-3)], 20);
+    const k = d.sky.power; u.set([...d.sky.top.map(v => v * k), L.bounces, ...d.sky.horizon.map(v => v * k), { path: 0, straight: 1, photons: 2 }[L.shadows], ...d.sky.ground.map(v => v * k), 12 / Math.max(this.exposure, 1e-3)], 20);
     const r = this.run, on = !!r && r.shown >= 0;
     if (r && on) u.set([...r.plan.lo, 1, ...r.hi, r.surfH], 32);
-    if (a.liquid) { u.set(a.liquid.med, 40); W.set([a.liquid.matId, a.liquid.slotBase, 0, 0], 44); }
-    W.set([a.nObjects, a.nLights, 0, 0], 48);
+    if (a.liquid) { u.set(a.liquid.med, 40); W.set([a.liquid.matId, a.liquid.slotBase, 0, 0], 44); u[46] = a.liquid.spread; }
+    // the liquid is one more target; its box is the solver's, so aim is poor but nothing is missed
+    let targets = a.targets.length; if (this.shoot && r && on && a.liquid?.med[3]) { const c = r.plan.lo.map((x, i) => (x + r.hi[i]) / 2); this.dev.queue.writeBuffer(this.b.lits, (a.nLights + targets) * 80, new Float32Array([...c, 0.5 * Math.hypot(...r.hi.map((x, i) => x - r.plan.lo[i]))])); targets++; }
+    W.set([a.nObjects, a.nLights, this.shoot ? targets : 0, 0], 48);
+    if (this.shoot) { const size = a.targets.length ? Math.max(...a.targets.map(t => t[3])) : 0.05; u[51] = Math.min(0.03 * size, 0.004) * (this.frame + 1) ** -0.15; }
     this.put('uni', u, GPUBufferUsage.UNIFORM);
   }
   /** add samples to the picture */
@@ -87,8 +93,13 @@ export class Engine {
     for (let i = 0; i < n; i++) {
       this.uniforms();
       const b = this.b;
-      this.group ??= this.dev.createBindGroup({ layout: this.trace.getBindGroupLayout(0), entries: [...[b.uni, b.slots, b.objs, b.lits, b.acc, b.aoa, b.aon].map((buffer, binding) => ({ binding, resource: { buffer } })), { binding: 7, resource: (this.run && this.run.shown >= 0 ? this.run.tex : this.none).createView() }, { binding: 8, resource: this.smp }] });
-      const enc = this.dev.createCommandEncoder(), c = enc.beginComputePass(); c.setPipeline(this.trace); c.setBindGroup(0, this.group); c.dispatchWorkgroups(Math.ceil(this.w / 8), Math.ceil(this.h / 8)); c.end();
+      this.group ??= this.dev.createBindGroup({ layout: this.trace.getBindGroupLayout(0), entries: [...[b.uni, b.slots, b.objs, b.lits, b.acc, b.aoa, b.aon].map((buffer, binding) => ({ binding, resource: { buffer } })), { binding: 7, resource: (this.run && this.run.shown >= 0 ? this.run.tex : this.none).createView() }, { binding: 8, resource: this.smp }, { binding: 9, resource: { buffer: b.grid } }, { binding: 10, resource: { buffer: b.pho } }] });
+      const enc = this.dev.createCommandEncoder();
+      if (this.shoot) {
+        this.shootGroup = this.dev.createBindGroup({ layout: this.shoot.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: b.uni } }, { binding: 1, resource: { buffer: b.slots } }, { binding: 2, resource: { buffer: b.objs } }, { binding: 3, resource: { buffer: b.lits } }, { binding: 7, resource: (this.run && this.run.shown >= 0 ? this.run.tex : this.none).createView() }, { binding: 8, resource: this.smp }, { binding: 9, resource: { buffer: b.grid } }, { binding: 10, resource: { buffer: b.pho } }] });
+        enc.clearBuffer(b.grid); const q = enc.beginComputePass(); q.setPipeline(this.shoot); q.setBindGroup(0, this.shootGroup); q.dispatchWorkgroups(131072 / 64); q.end();
+      }
+      const c = enc.beginComputePass(); c.setPipeline(this.trace); c.setBindGroup(0, this.group); c.dispatchWorkgroups(Math.ceil(this.w / 8), Math.ceil(this.h / 8)); c.end();
       this.dev.queue.submit([enc.finish()]); this.frame++; this.spp++;
     }
   }

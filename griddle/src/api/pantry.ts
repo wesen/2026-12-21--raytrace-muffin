@@ -52,20 +52,32 @@ export const batter = matter("pancake").color(p => {
   return mix(brown, rgb("#8a4a18"), smoothstep(0.66, 1.0, heat)) * (1 - 0.3 * pore);
 }).rough(0.62).scatter({ depth: mm(2.2), tint: "#fffaf0" }).bump(p => mm(0.2) * fbm(p, { size: mm(2.4), octaves: 3 }) - mm(0.4) * smoothstep(0.25, 0.65, noise(p / mm(1.7))));
 
-/** a thick griddle cake: uneven outline, soft shoulders, a side that bulges, and a droop towards the rim */
-export const pancake = asset("pancake", ({ radius, thick, droop, seed }) => shape.field(p => {
+/** a griddle cake: uneven outline, soft shoulders, a side creased in layers where the batter rose, a droop at the rim */
+export const pancake = asset("pancake", ({ radius, thick, droop, crease, seed }) => shape.field(p => {
   const wob = noise([p.x / mm(38) + seed * 3.7, seed * 1.3, p.z / mm(38)]);
-  const lump = fbm([p.x + seed, p.y, p.z], { size: mm(21), octaves: 3 });
+  const lump = fbm([p.x + seed, p.y, p.z], { size: mm(21), octaves: 2 });
   const r = length(p.xz), u = clamp(r / radius, 0, 1.2);
   const half = thick * 0.5 * (1 + 0.16 * wob - 0.1 * u * u), round = thick * 0.4;
   const y = p.y + droop * u * u * u * (1 + wob);
   const qx = r - (radius * (1 + 0.055 * wob) - round), qy = Math.abs(y) - (half - round);
   const d = length([Math.max(qx, 0), Math.max(qy, 0)]) + Math.min(Math.max(qx, qy), 0) - round;
-  return d + mm(1.1) * lump;
-}, radius * 2.3, thick * 1.7 + droop * 2, radius * 2.3).of(batter), { radius: mm(58), thick: mm(19), droop: mm(1.5), seed: 0 });
+  // creases run round the side: noise squashed to a third of its height. One deep split, open only in places
+  const side = smoothstep(0.72, 0.95, u);
+  const layer = noise([p.x / mm(17), y / mm(4.6) + seed * 5.1, p.z / mm(17)]);
+  const line = (y - thick * 0.13 * wob - mm(1.2) * noise([p.x / mm(12), seed, p.z / mm(12)])) / mm(0.9);
+  const split = Math.exp(-line * line) * smoothstep(-0.1, 0.5, noise([p.x / mm(24), seed * 2.9, p.z / mm(24)]));
+  return d + mm(0.9) * lump + crease * side * (mm(1.0) * layer + mm(1.9) * split);
+}, radius * 2.3, thick * 1.7 + droop * 2, radius * 2.3).of(batter), { radius: mm(58), thick: mm(19), droop: mm(1.5), crease: 1, seed: 0 });
 
-export const butterMatter = matter("butter").color("#f6dc83").rough(0.32).scatter({ depth: mm(2.2), tint: "#fdf0b4" }).coat({ weight: 0.35, rough: 0.2 });
+export const butterMatter = matter("butter").color("#fbeebb").rough(0.32).scatter({ depth: mm(2.6), tint: "#fff6d6" }).coat({ weight: 0.35, rough: 0.2 });
 export const butter = asset("butter", ({ w, h, d }) => shape.box(w, h, d, mm(3)).displace(p => mm(0.5) * noise(p / mm(9))).of(butterMatter), { w: mm(30), h: mm(10), d: mm(26) });
+
+export const whippedMatter = matter("whipped butter").color("#fdf6e3").rough(0.5).scatter({ depth: mm(2), tint: "#fffaf0" });
+/** a scoop: smooth where the spoon pressed, torn everywhere else */
+export const scoop = asset("scoop", ({ r, seed }) => shape.sphere(r).squash(0.86).displace(p => {
+  const torn = Math.abs(noise(p / (r * 0.42) + seed)) + 0.5 * Math.abs(noise(p / (r * 0.2) + seed * 3.1));
+  return r * 0.16 * torn + r * 0.05 * fbm(p, { size: r * 0.16, octaves: 3 });
+}).of(whippedMatter), { r: mm(19), seed: 0 });
 
 export const blueberrySkin = matter("blueberry").color(p => {
   const bloom = clamp(0.35 + 0.9 * fbm(p, { size: mm(6) }), 0, 1);
@@ -113,6 +125,20 @@ export const sugar = matter("sugar").clear({ ior: 1.54, tint: "#ffffff", at: cm(
 export const plate = asset("plate", ({ radius, of }) => shape
   .lathe([[0, 0], [radius * 0.62, 0], [radius * 0.86, radius * 0.07], [radius, radius * 0.1]], mm(4.5))
   .lift(mm(2.3)).of(of), { radius: mm(125), of: stoneware });
+/** stoneware with a raw, unglazed rim */
+export const rimmed = matter("rimmed stoneware").color(p => {
+  const rim = smoothstep(mm(119.5), mm(122), length(p.xz) + mm(0.8) * noise(p / mm(14)));
+  const speck = smoothstep(0.62, 0.72, noise(p / mm(1.5))) * 0.7;
+  return mix(mix(rgb("#e9e2d5"), rgb("#8d775f"), speck), rgb("#b98a62"), rim);
+}).rough(p => 0.34 + 0.45 * smoothstep(mm(119.5), mm(122), length(p.xz))).coat({ weight: p => 0.7 * (1 - smoothstep(mm(119), mm(121), length(p.xz))), rough: 0.1 });
+/** white enamel under a printed pattern of slanting blue strokes */
+export const strokes = matter("blue strokes").color(p => {
+  const r = length(p.xz), a = Math.atan2(p.z, p.x);
+  const ring = Math.floor(r / mm(9)), lean = (ring % 2) * 2 - 1;
+  const wave = Math.sin(a * 46 + lean * r / mm(2.1) + 1.7 * noise([a * 3, ring, 0]));
+  const ink = smoothstep(-0.25, 0.1, wave) * smoothstep(mm(30), mm(36), r) * (1 - smoothstep(mm(114), mm(116), r));
+  return mix(rgb("#f4f3ee"), rgb("#1c5fae"), ink);
+}).rough(0.25).coat({ weight: 1, rough: 0.04 });
 export const bowl = asset("bowl", ({ radius, depth, of }) => shape
   .lathe([[0, 0], [radius * 0.45, 0], [radius * 0.78, depth * 0.3], [radius * 0.95, depth * 0.7], [radius, depth]], mm(4))
   .lift(mm(2)).of(of), { radius: mm(70), depth: mm(48), of: porcelain });

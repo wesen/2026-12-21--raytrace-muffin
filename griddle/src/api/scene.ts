@@ -16,7 +16,7 @@ export type KnobValue = number | string | boolean;
 export interface Knob { name: string; kind: 'range' | 'count' | 'color' | 'toggle' | 'pick'; value: KnobValue; initial: KnobValue; min?: number; max?: number; step?: number; log?: boolean; unit?: string; options?: string[]; about?: string }
 export interface Camera { focal: number; f: number; pos: P3; look: P3; focus: P3; blades: number }
 export interface Sky { top: P3; horizon: P3; ground: P3; power: number }
-export interface Look { exposure: number | 'auto'; ev: number; tone: 'film' | 'agx' | 'plain'; warm: number; grain: number; bounces: number; shadows: 'straight' | 'path'; vignette: number }
+export interface Look { exposure: number | 'auto'; ev: number; tone: 'film' | 'agx' | 'plain'; warm: number; grain: number; bounces: number; shadows: 'straight' | 'path' | 'photons'; vignette: number }
 export interface SceneData {
   name: string; about: string; knobs: Knob[]; solids: ShapeImpl[]; lights: LightImpl[]; liquids: { name: string; liquid: LiquidImpl }[];
   camera: Camera; sky: Sky; look: Look; seconds: number; show: number; problems: Problem[]; names: string[];

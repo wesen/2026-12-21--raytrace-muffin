@@ -34,7 +34,16 @@ fn slab(ro: vec3f, inv: vec3f, lo: vec3f, hi: vec3f) -> vec2f {
 }
 `;
 
-export const TRACER = PI + /* wgsl */ `
+/** the mean of the clipped spectrum over 400 to 700 nm: dividing by it makes all wavelengths together white */
+const WHITE = (() => {
+  const g = (w: number, m: number, a: number, b: number) => Math.exp(-0.5 * ((w - m) / (w < m ? a : b)) ** 2), s = [0, 0, 0], N = 3000;
+  for (let i = 0; i < N; i++) {
+    const w = 400 + (300 * (i + 0.5)) / N, x = 1.056 * g(w, 599.8, 37.9, 31) + 0.362 * g(w, 442, 16, 26.7) - 0.065 * g(w, 501.1, 20.4, 26.2), y = 0.821 * g(w, 568.8, 46.9, 40.5) + 0.286 * g(w, 530.9, 16.3, 31.1), z = 1.217 * g(w, 437, 11.8, 36) + 0.681 * g(w, 459, 26, 13.8);
+    [3.2406 * x - 1.5372 * y - 0.4986 * z, -0.9689 * x + 1.8758 * y + 0.0415 * z, 0.0557 * x - 0.204 * y + 1.057 * z].forEach((q, k) => { s[k] += Math.max(0, q) / N; });
+  }
+  return `const WHITE = vec3f(${s.map(q => q.toFixed(6)).join(', ')});\n`;
+})();
+export const TRACER = PI + WHITE + /* wgsl */ `
 var<private> rs: u32;
 fn rnd() -> f32 { rs = rs * 747796405u + 2891336453u; let w = ((rs >> ((rs >> 28u) + 4u)) ^ rs) * 277803737u; return f32(((w >> 22u) ^ w) >> 8u) / 16777216.0; }
 fn rnd2() -> vec2f { let a = rnd(); return vec2f(a, rnd()); }
@@ -127,6 +136,18 @@ fn mediumAt(p: vec3f) -> i32 {
   return -1;
 }
 fn med(i: i32) -> vec4f { if (i < 0) { return vec4f(0.0, 0.0, 0.0, 1.0); } if (i == LIQ) { return U.liqMed; } return OBJ[i].med; }
+// colours part only once a path meets something that spreads them; from then on it carries a single wavelength
+var<private> shift: f32; var<private> parted: bool; var<private> hue: f32; // hue steps by the golden ratio from sample to sample: an even spread
+fn spreadOf(i: i32) -> f32 { if (i < 0) { return 0.0; } if (i == LIQ) { return bitcast<f32>(U.liqIx.z); } return OBJ[i].hi.w; }
+fn iorOf(i: i32) -> f32 { return med(i).w + spreadOf(i) * shift; }
+fn lobe(w: f32, m: f32, a: f32, b: f32) -> f32 { let t = (w - m) / select(b, a, w < m); return exp(-0.5 * t * t); }
+fn spectrum(w: f32) -> vec3f { // Wyman, Sloan and Shirley 2013, to linear sRGB, scaled so that all wavelengths together are white
+  let x = 1.056 * lobe(w, 599.8, 37.9, 31.0) + 0.362 * lobe(w, 442.0, 16.0, 26.7) - 0.065 * lobe(w, 501.1, 20.4, 26.2);
+  let y = 0.821 * lobe(w, 568.8, 46.9, 40.5) + 0.286 * lobe(w, 530.9, 16.3, 31.1); let z = 1.217 * lobe(w, 437.0, 11.8, 36.0) + 0.681 * lobe(w, 459.0, 26.0, 13.8);
+  return max(vec3f(3.2406 * x - 1.5372 * y - 0.4986 * z, -0.9689 * x + 1.8758 * y + 0.0415 * z, 0.0557 * x - 0.204 * y + 1.057 * z), vec3f(0.0)) / WHITE;
+}
+/** at an interface that spreads colours: pick a wavelength, return what it carries */
+fn part(a: i32, b: i32) -> vec3f { if (parted || spreadOf(a) + spreadOf(b) <= 0.0) { return vec3f(1.0); } parted = true; let w = 400.0 + 300.0 * hue; shift = 1e6 / (w * w) - 2.8796; return spectrum(w); }
 fn isClear(i: i32) -> bool { if (i == LIQ) { return U.liqMed.w > 0.0; } return (OBJ[i].fl.x & 1u) != 0u; }
 fn matter(i: i32, p: vec3f, n: vec3f) -> Mat {
   if (i == LIQ) { return matAt(U.liqIx.x, p, n, liqAt(p).y, U.liqIx.y); }
@@ -249,7 +270,7 @@ fn arrives(p: vec3f, w: vec3f, dist: f32, start: i32) -> vec3f {
     let h = trace(ro, w, left);
     if (m >= 0) { T *= exp(-med(m).xyz * min(h.t, left)); }
     if (h.obj < 0) { return T; }
-    if (!isClear(h.obj) || U.skyH.w < 0.5) { return vec3f(0.0); }
+    if (!isClear(h.obj) || U.skyH.w < 0.5 || U.skyH.w > 1.5) { return vec3f(0.0); }
     let q = ro + w * h.t; let n = normalAt(h.obj, q); let into = dot(w, n) < 0.0;
     let nq = q - n * select(-1.0, 1.0, into) * 2.0 * EPS; let nm = mediumAt(nq);
     if (nm != m) { T *= 1.0 - fresnel(dot(w, n), max(med(nm).w / med(m).w, med(m).w / med(nm).w)); }
@@ -280,6 +301,68 @@ fn walk(i: i32, p0: vec3f, n0: vec3f, mfp: f32, tint: vec3f) -> Walk {
 }
 
 // ---------------------------------------------------------------- the path
+// ---------------------------------------------------------------- caustics
+// Progressive photon mapping (Hachisuka et al. 2008) over a hashed grid. Every pass sends fresh photons from the lamps to
+// whatever bends or mirrors light, keeps those that then land on something matt, and looks them up within a radius that
+// shrinks from pass to pass: blur turns into noise, and noise averages out. A bucket keeps a fair sample of 8 photons and
+// counts them all, so a bright focus costs no more to look up than a dim one.
+const PHOTONS: u32 = 131072u; const BUCKETS: u32 = 262144u; const KEEP: u32 = 8u;
+fn bucket(c: vec3i) -> u32 { return (pcg3(vec3u(c)).x % BUCKETS) * (KEEP + 1u); }
+fn gathered(p: vec3f, n: vec3f) -> vec3f { // light arriving per area
+  let r = bitcast<f32>(U.count.w); if (r <= 0.0 || U.count.z == 0u) { return vec3f(0.0); }
+  let b = vec3i(floor(p / (2.0 * r) - 0.5)); var sum = vec3f(0.0);
+  for (var k = 0; k < 8; k++) {
+    let at = bucket(b + vec3i(k & 1, (k >> 1u) & 1, k >> 2u)); let all = atomicLoad(&GRID[at]); let kept = min(all, KEEP); var here = vec3f(0.0);
+    for (var j = 0u; j < kept; j++) {
+      let i = atomicLoad(&GRID[at + 1u + j]); let q = PHO[i * 3u]; let d = q.xyz - p; let d2 = dot(d, d); let off = dot(d, n);
+      if (d2 < r * r && abs(off) < 0.35 * r && dot(PHO[i * 3u + 2u].xyz, n) > 0.5) { here += PHO[i * 3u + 1u].xyz * (1.0 - d2 / (r * r)); }
+    }
+    if (kept > 0u) { sum += here * f32(all) / f32(kept); }
+  }
+  return sum * 2.0 / (PI * r * r);
+}
+fn lampArea(l: Light) -> f32 { return select(4.0 * l.b.w * l.c.w, 4.0 * PI * l.b.w * l.b.w, l.a.w < 0.5); }
+@compute @workgroup_size(64)
+fn photons(@builtin(global_invocation_id) id: vec3u) {
+  let me = id.x; rs = pcg3(vec3u(me, u32(U.frame), 7919u + u32(U.seed))).x; hue = fract(f32(me) * 0.61803399 + U.frame * 0.7548777); let nl = U.count.y; let nt = U.count.z; if (nl == 0u || nt == 0u) { return; }
+  var all = 0.0; for (var i = 0u; i < nl; i++) { all += lum(LIT[i].L.xyz) * lampArea(LIT[i]); }
+  var u = rnd() * all; var i = 0u; for (; i < nl - 1u; i++) { u -= lum(LIT[i].L.xyz) * lampArea(LIT[i]); if (u < 0.0) { break; } }
+  let l = LIT[i]; let area = lampArea(l); let v = rnd2(); var ro: vec3f; var n: vec3f;
+  if (l.a.w < 0.5) { let z = 1.0 - 2.0 * v.x; let r = sqrt(max(0.0, 1.0 - z * z)); n = vec3f(r * cos(2.0 * PI * v.y), r * sin(2.0 * PI * v.y), z); ro = l.a.xyz + n * l.b.w; }
+  else { n = l.n.xyz; ro = l.a.xyz + l.b.xyz * l.b.w * (2.0 * v.x - 1.0) + l.c.xyz * l.c.w * (2.0 * v.y - 1.0); }
+  let t = LIT[nl + min(u32(rnd() * f32(nt)), nt - 1u)].a; let w = rnd2(); let toT = t.xyz - ro; let o0 = opening(toT, t.w);
+  let z = 1.0 - w.x * o0; let r = sqrt(max(0.0, 1.0 - z * z)); var rd = basis(normalize(toT)) * vec3f(r * cos(2.0 * PI * w.y), r * sin(2.0 * PI * w.y), z);
+  if (dot(rd, n) <= 0.0) { return; }
+  var pdf = 0.0; for (var j = 0u; j < nt; j++) { let q = LIT[nl + j].a; let d = q.xyz - ro; let o = opening(d, q.w); if (dot(rd, normalize(d)) >= 1.0 - o) { pdf += 1.0 / (2.0 * PI * o * f32(nt)); } }
+  if (pdf <= 0.0) { return; }
+  var beta = l.L.xyz * dot(rd, n) * all / (lum(l.L.xyz) * pdf * f32(PHOTONS)); var m = mediumAt(ro); var met = false;
+  for (var step = 0; step < 32; step++) {
+    let h = trace(ro, rd, FAR); if (h.obj < 0) { return; } if (m >= 0) { beta *= exp(-med(m).xyz * min(h.t, 10.0)); }
+    let p = ro + rd * h.t; let g = normalAt(h.obj, p); let side = select(-1.0, 1.0, dot(rd, g) < 0.0);
+    if (isClear(h.obj)) {
+      let far = p - g * side * 2.0 * EPS; let to = mediumAt(far); if (to == m) { ro = far; continue; }
+      var f = g * side; let rough = roughOf(h.obj); if (rough > 0.02) { let B = basis(f); f = B * facet(-rd * B, rough * rough, rnd2()); }
+      beta *= part(m, to); let eta = iorOf(to) / iorOf(m); met = true;
+      if (rnd() < fresnel(dot(rd, f), eta)) { rd = reflect(rd, f); if (dot(rd, g * side) <= 0.0) { return; } ro = p + g * side * 2.0 * EPS; }
+      else { rd = normalize(refract(rd, f, 1.0 / eta)); if (dot(rd, g * side) >= 0.0) { return; } ro = far; m = to; }
+    } else {
+      if (side < 0.0) { return; }
+      if (h.obj != LIQ && (OBJ[h.obj].fl.x & 4u) != 0u) {
+        let M = matter(h.obj, p, g); let B = basis(g); let wo = -rd * B; let s = lobes(M, max(wo.z, 0.0)); let a = facet(wo, s.a, rnd2()); let wi = reflect(-wo, a); if (wi.z <= 0.0) { return; }
+        beta *= schlick(s.f0, dot(wo, a)) * s.ms * (1.0 + smithL(wo.z, s.a)) / (1.0 + smithL(wo.z, s.a) + smithL(wi.z, s.a)); rd = B * wi; ro = p + g * 2.0 * EPS; met = true;
+      } else {
+        if (!met) { return; } // straight from the lamp: the camera's own paths ask for that light
+        PHO[me * 3u] = vec4f(p, 0.0); PHO[me * 3u + 1u] = vec4f(beta, 0.0); PHO[me * 3u + 2u] = vec4f(g, 0.0);
+        let at = bucket(vec3i(floor(p / (2.0 * bitcast<f32>(U.count.w))))); let c = atomicAdd(&GRID[at], 1u);
+        if (c < KEEP) { atomicStore(&GRID[at + 1u + c], me); } else { let k = u32(rnd() * f32(c + 1u)); if (k < KEEP) { atomicStore(&GRID[at + 1u + k], me); } }
+        return;
+      }
+    }
+    if (step > 6) { let q = clamp(lum(beta) / max(lum(l.L.xyz * all / (lum(l.L.xyz) * pdf * f32(PHOTONS))), 1e-20), 0.1, 1.0); if (rnd() > q) { return; } beta /= q; }
+  }
+}
+/** 1 - cos of the half angle under which a ball is seen; all round when inside it */
+fn opening(d: vec3f, r: f32) -> f32 { let s2 = r * r / dot(d, d); if (s2 >= 1.0) { return 2.0; } return max(s2 / (1.0 + sqrt(1.0 - s2)), 1e-7); }
 struct Sample { L: vec3f, alb: vec3f, n: vec3f, depth: f32, }
 fn radiance(ro0: vec3f, rd0: vec3f) -> Sample {
   var ro = ro0; var rd = rd0; var beta = vec3f(1.0); var out: Sample; out.alb = vec3f(1.0); out.n = -rd0; out.depth = 1e3;
@@ -287,7 +370,8 @@ fn radiance(ro0: vec3f, rd0: vec3f) -> Sample {
   var pdf = 0.0;       // density of the last scattered direction
   var asked = false; var askP = ro0;  // lamps were already sampled from the last rough point
   var bent = false;    // and the path has been refracted since
-  let nl = i32(U.count.y); let straight = U.skyH.w > 0.5;
+  let nl = i32(U.count.y); let mode = U.skyH.w; let straight = mode > 0.5; let photons = mode > 1.5; // photons: bent light from lamps comes from the map
+  var landed = false;  // the path has touched something matt, and only mirrors and glass since
   var b = 0;
   for (var step = 0; step < 48; step++) {
     let h = trace(ro, rd, FAR); let lh = hitLight(ro, rd, h.t, step == 0);
@@ -310,10 +394,10 @@ fn radiance(ro0: vec3f, rd0: vec3f) -> Sample {
       if (to == m) { ro = far; continue; }
       var f = n * side; let rough = roughOf(h.obj);
       if (rough > 0.02) { let B = basis(f); f = B * facet(-rd * B, rough * rough, rnd2()); }
-      let eta = med(to).w / med(m).w; let c = -dot(rd, f); let F = fresnel(c, eta);
+      beta *= part(m, to); let eta = iorOf(to) / iorOf(m); let c = -dot(rd, f); let F = fresnel(c, eta);
       if (!guides && (F > 0.5 || step > 6)) { out.alb = see; out.n = n * side; out.depth = dist; guides = true; }
-      if (rnd() < F) { rd = reflect(rd, f); if (dot(rd, n * side) <= 0.0) { break; } ro = p + n * side * 2.0 * EPS; asked = false; }
-      else { rd = normalize(refract(rd, f, 1.0 / eta)); if (dot(rd, n * side) >= 0.0) { break; } ro = far; m = to; if (straight) { bent = true; } else { asked = false; } }
+      if (rnd() < F) { rd = reflect(rd, f); if (dot(rd, n * side) <= 0.0) { break; } ro = p + n * side * 2.0 * EPS; if (photons && landed) { bent = true; } else { asked = false; } }
+      else { rd = normalize(refract(rd, f, 1.0 / eta)); if (dot(rd, n * side) >= 0.0) { break; } ro = far; m = to; if (straight && landed) { bent = true; } else { asked = false; } }
       continue;
     }
     if (dot(n, rd) > 0.0) { if (h.t < 1e-6) { break; } n = -n; }
@@ -332,9 +416,11 @@ fn radiance(ro0: vec3f, rd0: vec3f) -> Sample {
       let E = matter(h.obj, w.p, w.n); tone = w.beta * sqrt(max(M.color * E.color, vec3f(0.0))); at = w.p; n = w.n; B = basis(n); m = mediumAt(at + n * 2.0 * EPS);
     }
     let fromA = at + n * 2.0 * EPS;
+    let mirror = photons && h.obj != LIQ && (OBJ[max(h.obj, 0) % 1000].fl.x & 4u) != 0u; let mapped = mirror && landed;
+    if (photons && !mirror && (inside || !through)) { let e = gathered(at, n); if (inside) { out.L += beta * tone * e / PI; } else { out.L += beta * M.color * (1.0 - M.metal) * (1.0 - l.F) * (1.0 - l.Fc) * e / PI; } }
     // lamps, asked directly
     let total = reachAll(fromA);
-    if (total > 0.0) {
+    if (total > 0.0 && !mapped) {
       var i = 0; var u = rnd() * total; for (; i < nl - 1; i++) { u -= reach(i, fromA); if (u < 0.0) { break; } }
       let share = reach(i, fromA) / total; let a = aimAt(i, fromA, rnd2()); let wi = a.xyz * B;
       if (a.w > 0.0 && wi.z > 0.0 && share > 0.0) {
@@ -353,7 +439,7 @@ fn radiance(ro0: vec3f, rd0: vec3f) -> Sample {
       let f = evalSurface(M, l, wo, wi, !through); if (f.w <= 0.0) { break; }
       beta *= f.xyz / f.w; pdf = f.w; rd = B * wi;
     }
-    ro = fromA; askP = fromA; asked = total > 0.0; bent = false; b++;
+    ro = fromA; askP = fromA; asked = total > 0.0 || mapped; bent = mapped; landed = landed || !mirror; b++;
     if (b > 2) { let q = clamp(max(max(beta.x, beta.y), beta.z), 0.05, 0.95); if (rnd() > q) { break; } beta /= q; }
   }
   return out;
@@ -380,6 +466,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   if (f32(id.x) >= U.res.x || f32(id.y) >= U.res.y) { return; }
   let ix = id.y * u32(U.res.x) + id.x;
   rs = pcg3(vec3u(id.x, id.y, u32(U.frame) + u32(U.seed) * 65536u)).x;
+  hue = fract(f32(pcg3(vec3u(id.xy, 5u)).x >> 8u) / 16777216.0 + U.frame * 0.61803399);
   let q = ((vec2f(id.xy) + rnd2()) / U.res * 2.0 - 1.0) * vec2f(1.0, -U.res.y / U.res.x) * U.camX.w;
   let d = U.camZ.xyz + U.camX.xyz * q.x + U.camY.xyz * q.y; let lens = iris(rnd2(), U.camZ.w) * U.camP.w;
   let ro = U.camP.xyz + U.camX.xyz * lens.x + U.camY.xyz * lens.y; let rd = normalize(U.camP.xyz + d * U.camY.w - ro);

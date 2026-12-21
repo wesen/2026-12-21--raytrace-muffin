@@ -15,13 +15,13 @@ export interface Doc { about?: string; see?: string[] }
 interface Look {
   color: Field; rough: Field; metal: Field; ior: number;
   coat: Field; coatRough: Field; sheen: Field; sheenColor: Field; film: Field; glow: Field; glowPower: number;
-  depth: Field; inside: Field; clear: boolean; tint: Field; tintAt: number; bump: Function | null;
+  depth: Field; inside: Field; clear: boolean; tint: Field; tintAt: number; abbe: number; bump: Function | null;
 }
 /** the outputs of a material kernel, in order. render/kernel.ts reads them into `struct Mat` */
 export const OUT: [keyof Look | 'bumpg' | 'sigma', Ty][] = [
   ['color', 'v3'], ['rough', 'f'], ['metal', 'f'], ['ior', 'f'], ['coat', 'f'], ['coatRough', 'f'], ['sheen', 'v3'], ['film', 'f'], ['glow', 'v3'], ['depth', 'f'], ['inside', 'v3'], ['clear', 'f'], ['sigma', 'v3'], ['bumpg', 'v3'],
 ];
-const BASE: Look = { color: '#cccccc', rough: 0.5, metal: 0, ior: 1.5, coat: 0, coatRough: 0.05, sheen: 0, sheenColor: '#ffffff', film: 0, glow: '#000000', glowPower: 0, depth: 0, inside: '#ffffff', clear: false, tint: '#ffffff', tintAt: 0.01, bump: null };
+const BASE: Look = { color: '#cccccc', rough: 0.5, metal: 0, ior: 1.5, coat: 0, coatRough: 0.05, sheen: 0, sheenColor: '#ffffff', film: 0, glow: '#000000', glowPower: 0, depth: 0, inside: '#ffffff', clear: false, tint: '#ffffff', tintAt: 0.01, abbe: 0, bump: null };
 
 export class MatterImpl {
   name: string; look: Look; flowing: { density: number; viscosity: number | Function } | null; docs: Doc;
@@ -41,10 +41,11 @@ export class MatterImpl {
   film(nm: Field): Matter { return this._set({ film: nm }); }
   /** light goes in, wanders about `depth` metres, and comes out elsewhere: crumb, wax, milk, skin */
   scatter(o: { depth: Field; tint?: Field }): Matter { return this._set({ depth: o.depth, inside: o.tint ?? this.look.color }); }
-  /** see-through. White light has the colour `tint` after travelling `at` metres */
-  clear(o: { ior?: number; tint?: Field; at?: number } = {}): Matter {
+  /** see-through. White light has the colour `tint` after travelling `at` metres. `abbe` splits it into colours: crown
+   *  glass 59, flint glass 36, diamond 55 but with ior 2.42; smaller spreads more, and 0 leaves it out */
+  clear(o: { ior?: number; tint?: Field; at?: number; abbe?: number } = {}): Matter {
     if (o.tint && !o.at) throw new Griddled({ code: 'tint-where', message: 'a tint needs a depth: after how much of it does white light have this colour?', hint: 'clear({ tint: "#f0a42a", at: mm(2) })', ...callSite() });
-    return this._set({ clear: true, ior: o.ior ?? 1.5, tint: o.tint ?? '#ffffff', tintAt: o.at ?? 1, rough: this.look.rough === BASE.rough ? 0 : this.look.rough });
+    return this._set({ clear: true, ior: o.ior ?? 1.5, tint: o.tint ?? '#ffffff', tintAt: o.at ?? 1, abbe: o.abbe ?? 0, rough: this.look.rough === BASE.rough ? 0 : this.look.rough });
   }
   /** it shines: a colour, and how strongly (1 is about as bright as white paper in the sky's light) */
   glow(c: Field, power = 1): Matter { return this._set({ glow: c, glowPower: power }); }

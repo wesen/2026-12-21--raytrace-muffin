@@ -32,8 +32,10 @@ export interface Assembled {
   /** the generated functions, and the whole tracer. Equal text means the compiled pipeline is reused */
   field: string; shader: string; key: string;
   slots: Float32Array; objects: ArrayBuffer; lights: Float32Array; nObjects: number; nLights: number;
+  /** spheres around everything that can throw a caustic: photons are aimed at these */
+  targets: number[][];
   programs: { kind: 'shape' | 'matter'; name: string; instance: Instance; users: string[] }[];
-  liquid: { matId: number; slotBase: number; med: number[] } | null;
+  liquid: { matId: number; slotBase: number; med: number[]; spread: number } | null;
   problems: Problem[];
   obstacles: ShapeImpl[];
 }
@@ -51,7 +53,7 @@ export function assemble(d: SceneData): Assembled {
     if (seen) { if (!seen.users.includes(user)) seen.users.push(user); } else programs.set(key, { kind, name: kind === 'matter' ? i.program.label : user, instance: i, users: [user] });
     const base = slots.length; slots.push(...i.data); return { k: e.k, base };
   };
-  const n = Math.min(d.solids.length, MAX_OBJECTS);
+  const n = Math.min(d.solids.length, MAX_OBJECTS), targets: number[][] = [];
   if (d.solids.length > MAX_OBJECTS) problems.push({ code: 'too-many', severity: 'warning', message: `${d.solids.length} solids: only the first ${MAX_OBJECTS} are drawn` });
   const buf = new ArrayBuffer(Math.max(1, n) * 128), F = new Float32Array(buf), W = new Uint32Array(buf);
   const slotCache = new Map<string, { k: number; base: number }>();
@@ -74,19 +76,21 @@ export function assemble(d: SceneData): Assembled {
     if (!Number.isFinite(c.lip) || c.lip > 6) problems.push({ code: 'steep', severity: 'warning', message: `${s.tag}: its surface can move ${Number.isFinite(c.lip) ? `${c.lip.toFixed(1)} times as fast as the point` : 'arbitrarily fast'}, so thin parts may be missed`, hint: 'lower the height or enlarge the size of the displacement' });
     for (let r = 0; r < 3; r++) F.set([R[r], R[3 + r], R[6 + r], s.pos[r]], o + r * 4);
     F.set([b[0][0] - pad, b[0][1] - pad, b[0][2] - pad, 1 / Math.min(6, Math.max(1, c.lip))], o + 12);
-    F.set([b[1][0] + pad, b[1][1] + pad, b[1][2] + pad, 0], o + 16);
+    const bends = m.clear || shiny(s.matter); if (bends) targets.push([...s.center, 0.5 * Math.hypot(b[1][0] - b[0][0], b[1][1] - b[0][1], b[1][2] - b[0][2])]);
+    F.set([b[1][0] + pad, b[1][1] + pad, b[1][2] + pad, m.clear ? spread(s.matter!) : 0], o + 16);
     F.set(m.med, o + 20);
     W.set([su.k, su.base, m.k, m.base], o + 24);
-    W.set([(m.clear ? 1 : 0) | (c.exact ? 2 : 0), 0, 0, 0], o + 28);
+    W.set([(m.clear ? 1 : 0) | (c.exact ? 2 : 0) | (bends && !m.clear ? 4 : 0), 0, 0, 0], o + 28);
     F[o + 29] = m.clear ? roughOf(s.matter!) : 0;
   }
-  let liquid: Assembled['liquid'] = null;
+  let liquid: Assembled['liquid'] = null; const nT = targets.length;
   if (d.liquids.length) {
     const q = d.liquids[0], m = matOf(q.liquid.matter, q.name);
-    liquid = { matId: m.k, slotBase: m.base, med: m.med };
+    liquid = { matId: m.k, slotBase: m.base, med: m.med, spread: m.clear ? spread(q.liquid.matter) : 0 };
     if (d.liquids.length > 1) problems.push({ code: 'one-liquid', severity: 'warning', message: `this version simulates one liquid per scene: "${d.liquids[1].name}" is ignored` });
   }
-  const L = new Float32Array(Math.max(1, d.lights.length) * 20);
+  const L = new Float32Array((d.lights.length + nT + 1) * 20); // lamps, then the targets, and room for the liquid's
+  targets.forEach((t, j) => L.set(t, (d.lights.length + j) * 20));
   d.lights.forEach((l, i) => {
     const o = i * 20, rad = l._L();
     if (l.kind === 'sphere') L.set([...l.pos, 0, 0, 0, 0, l.r], o);
@@ -112,11 +116,17 @@ export function assemble(d: SceneData): Assembled {
 @group(0) @binding(6) var<storage, read_write> AON: array<vec4f>;
 @group(0) @binding(7) var liqTex: texture_3d<f32>;
 @group(0) @binding(8) var liqSmp: sampler;
+@group(0) @binding(9) var<storage, read_write> GRID: array<atomic<u32>>;
+@group(0) @binding(10) var<storage, read_write> PHO: array<vec4f>;
 ` + field + pick('sdfG', 'p: vec3f, o: u32', 'grad_ID(p, o)', 'vec3f', 'vec3f(0.0, 1.0, 0.0)', S)
     + M.map(e => matText(e.p, e.k)).join('') + `fn noMat() -> Mat { var m: Mat; return m; }\n` + pick('matAt', 'p: vec3f, n: vec3f, age: f32, o: u32', 'mat_ID(p, n, age, o)', 'Mat', 'noMat()', M)
     + `fn roughOf(i: i32) -> f32 { if (i == 1000) { return 0.0; } return bitcast<f32>(OBJ[i].fl.y); }\n` + FIELD + TRACER;
-  return { field, shader, key: hash(shader), slots: new Float32Array(slots.length ? slots : [0]), objects: buf, lights: L, nObjects: n, nLights: d.lights.length, programs: [...programs.values()], liquid, problems, obstacles: d.solids.slice(0, n) };
+  return { field, shader, key: hash(shader), slots: new Float32Array(slots.length ? slots : [0]), objects: buf, lights: L, nObjects: n, nLights: d.lights.length, targets, programs: [...programs.values()], liquid, problems, obstacles: d.solids.slice(0, n) };
 }
 import { parseColor } from '../lang/builtins.ts';
 const colorOf = (c: unknown): number[] => (typeof c === 'string' ? parseColor(c) : Array.isArray(c) ? c : [1, 1, 1]);
+/** polished metal throws caustics too. Decided here once, so that the photons and the camera's paths agree on who does what */
+const shiny = (m: MatterImpl | null | undefined): boolean => !!m && m.look.metal === 1 && typeof m.look.rough === 'number' && m.look.rough < 0.26;
+/** Cauchy's B, from the Abbe number: n(w) = n + B (1/w^2 - 1/0.5893^2), w in micrometres */
+const spread = (m: MatterImpl): number => (m.look.abbe ? (m.look.ior - 1) / (m.look.abbe * 1.91) : 0);
 const roughOf = (m: MatterImpl): number => (typeof m.look.rough === 'number' ? m.look.rough : 0);
