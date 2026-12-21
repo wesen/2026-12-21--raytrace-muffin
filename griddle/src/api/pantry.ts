@@ -39,20 +39,30 @@ export const porcelain = matter("porcelain").color("#efece5").rough(0.3).coat({ 
 
 // ---------------------------------------------------------------- food
 export const batter = matter("pancake").color(p => {
-  // the faces met the griddle and browned, unevenly and with a paler ring; the side stayed soft and pale
-  const face = smoothstep(0.35, 0.85, Math.abs(p.n.y));
-  const r = length(p.xz);
-  const blotch = 0.5 + 0.75 * fbm(p, { size: mm(26), octaves: 4 }) + 0.35 * noise(p / mm(5));
-  const edge = smoothstep(mm(52), mm(70), r);
-  const brown = clamp(face * (0.55 + 0.55 * blotch) - 0.28 * edge * face, 0, 1);
-  const pale = mix(rgb("#f3d79a"), rgb("#e9bd6e"), 0.5 + 0.5 * noise(p / mm(7)));
-  return mix(pale, mix(rgb("#c47a2c"), rgb("#8a4415"), smoothstep(0.55, 1.05, brown)), smoothstep(0.08, 0.6, brown));
-}).rough(0.62).scatter({ depth: mm(1.3), tint: "#fbe9c0" }).bump(p => mm(0.16) * fbm(p, { size: mm(3), octaves: 3 }));
+  // The faces met the griddle. Browning is strongest a little inside the rim, lacy where the fat bubbled, and runs over
+  // the shoulder in a soft fade; the side rose without touching anything and stayed the colour of the batter.
+  const up = smoothstep(0.3, 0.98, Math.abs(p.n.y) + 0.2 * fbm(p, { size: mm(10), octaves: 3 }));
+  const lace = 0.55 * fbm(p, { size: mm(17), octaves: 4 }) + 0.2 * noise(p / mm(2.6));
+  const ring = smoothstep(mm(15), mm(42), length(p.xz));
+  const heat = clamp(up * (0.55 + 0.25 * ring + 0.55 * lace), 0, 1);
+  const pore = smoothstep(0.3, 0.62, noise(p / mm(1.7))) * (1 - up);
+  const pale = mix(rgb("#fbeec6"), rgb("#f6dfa4"), 0.5 + 0.6 * fbm(p, { size: mm(9), octaves: 3 }));
+  const gold = mix(pale, rgb("#e6b05a"), smoothstep(0.03, 0.3, heat));
+  const brown = mix(gold, rgb("#bd7429"), smoothstep(0.28, 0.66, heat));
+  return mix(brown, rgb("#8a4a18"), smoothstep(0.66, 1.0, heat)) * (1 - 0.3 * pore);
+}).rough(0.62).scatter({ depth: mm(2.2), tint: "#fffaf0" }).bump(p => mm(0.2) * fbm(p, { size: mm(2.4), octaves: 3 }) - mm(0.4) * smoothstep(0.25, 0.65, noise(p / mm(1.7))));
 
-export const pancake = asset("pancake", ({ radius, thick, seed }) => shape
-  .cylinder(radius, thick, thick * 0.46)
-  .displace(p => mm(1.5) * fbm(p, { size: mm(34), octaves: 3, seed }))
-  .of(batter), { radius: mm(70), thick: mm(13), seed: 0 });
+/** a thick griddle cake: uneven outline, soft shoulders, a side that bulges, and a droop towards the rim */
+export const pancake = asset("pancake", ({ radius, thick, droop, seed }) => shape.field(p => {
+  const wob = noise([p.x / mm(38) + seed * 3.7, seed * 1.3, p.z / mm(38)]);
+  const lump = fbm([p.x + seed, p.y, p.z], { size: mm(21), octaves: 3 });
+  const r = length(p.xz), u = clamp(r / radius, 0, 1.2);
+  const half = thick * 0.5 * (1 + 0.16 * wob - 0.1 * u * u), round = thick * 0.4;
+  const y = p.y + droop * u * u * u * (1 + wob);
+  const qx = r - (radius * (1 + 0.055 * wob) - round), qy = Math.abs(y) - (half - round);
+  const d = length([Math.max(qx, 0), Math.max(qy, 0)]) + Math.min(Math.max(qx, qy), 0) - round;
+  return d + mm(1.1) * lump;
+}, radius * 2.3, thick * 1.7 + droop * 2, radius * 2.3).of(batter), { radius: mm(58), thick: mm(19), droop: mm(1.5), seed: 0 });
 
 export const butterMatter = matter("butter").color("#f6dc83").rough(0.32).scatter({ depth: mm(2.2), tint: "#fdf0b4" }).coat({ weight: 0.35, rough: 0.2 });
 export const butter = asset("butter", ({ w, h, d }) => shape.box(w, h, d, mm(3)).displace(p => mm(0.5) * noise(p / mm(9))).of(butterMatter), { w: mm(30), h: mm(10), d: mm(26) });

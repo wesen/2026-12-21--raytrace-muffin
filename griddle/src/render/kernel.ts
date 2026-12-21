@@ -135,11 +135,19 @@ fn matter(i: i32, p: vec3f, n: vec3f) -> Mat {
 
 // ---------------------------------------------------------------- light
 fn sky(d: vec3f) -> vec3f { let y = d.y; if (y < 0.0) { return mix(U.skyH.xyz, U.skyG.xyz, smoothstep(0.0, 0.25, -y)); } return mix(U.skyH.xyz, U.skyT.xyz, pow(y, 0.55)); }
+/** A small lamp far out of focus: few rays through the lens would find it, so its disc would be grainy. For these the lamp is
+ *  sampled instead and joined to the pixel through the lens. The value is what such a sample weighs; 0: leave it to chance */
+fn irisArea() -> f32 { let b = U.camZ.w; return U.camP.w * U.camP.w * select(0.5 * b * sin(2.0 * PI / max(b, 1.0)), PI, b < 3.0); }
+fn throughLens(i: i32) -> f32 {
+  let l = LIT[i]; if (l.a.w > 0.5 || U.camP.w <= 0.0) { return 0.0; }
+  let z = dot(l.a.xyz - U.camP.xyz, U.camZ.xyz); if (z < 0.1) { return 0.0; }
+  let k = U.camY.w / max(abs(z - U.camY.w), 1e-6); let w = k * k * PI * l.b.w * l.b.w / irisArea(); return select(0.0, w, w < 0.5);
+}
 struct LHit { t: f32, i: i32, }
 fn hitLight(ro: vec3f, rd: vec3f, tmax: f32, camera: bool) -> LHit {
   var h = LHit(tmax, -1);
   for (var i = 0u; i < U.count.y; i++) {
-    let l = LIT[i]; if (camera && l.L.w < 0.5) { continue; }
+    let l = LIT[i]; if (camera && (l.L.w < 0.5 || throughLens(i32(i)) > 0.0)) { continue; }
     if (l.a.w < 0.5) {
       let q = ro - l.a.xyz; let b = dot(q, rd); let c = dot(q, q) - l.b.w * l.b.w; let k = b * b - c;
       if (k > 0.0) { let t = -b - sqrt(k); if (t > 0.0 && t < h.t) { h = LHit(t, i32(i)); } }
@@ -350,6 +358,18 @@ fn radiance(ro0: vec3f, rd0: vec3f) -> Sample {
   }
   return out;
 }
+fn insideIris(x: vec2f) -> bool { let b = U.camZ.w; if (b < 3.0) { return dot(x, x) < 1.0; } let s = 2.0 * PI / b; let a = fract(atan2(x.y, x.x) / s + 1.0) * s - 0.5 * s; return length(x) * cos(a) < cos(0.5 * s); }
+fn lampsThroughLens(f: vec3f) -> vec3f { // f: the point in focus that this pixel looks at
+  var sum = vec3f(0.0);
+  for (var i = 0; i < i32(U.count.y); i++) {
+    if (LIT[i].L.w < 0.5) { continue; } let w = throughLens(i); if (w <= 0.0) { continue; }
+    let l = LIT[i]; let u = rnd2(); let r = l.b.w * sqrt(u.x); let a = 2.0 * PI * u.y; let q = l.a.xyz + (U.camX.xyz * cos(a) + U.camY.xyz * sin(a)) * r;
+    let z = dot(q - U.camP.xyz, U.camZ.xyz); let x = f - (q - f) * U.camY.w / (z - U.camY.w); let o = x - U.camP.xyz;
+    if (!insideIris(vec2f(dot(o, U.camX.xyz), dot(o, U.camY.xyz)) / U.camP.w)) { continue; }
+    let d = q - x; let far = length(d); if (trace(x, d / far, far - 1.01 * l.b.w).obj < 0) { sum += l.L.xyz * w; }
+  }
+  return sum;
+}
 fn iris(u: vec2f, blades: f32) -> vec2f {
   if (blades < 3.0) { let r = sqrt(u.x); let a = 2.0 * PI * u.y; return r * vec2f(cos(a), sin(a)); }
   let k = floor(u.x * blades); let f = fract(u.x * blades); let a = 2.0 * PI * k / blades; let c = 2.0 * PI * (k + 1.0) / blades; let s = sqrt(f);
@@ -363,7 +383,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let q = ((vec2f(id.xy) + rnd2()) / U.res * 2.0 - 1.0) * vec2f(1.0, -U.res.y / U.res.x) * U.camX.w;
   let d = U.camZ.xyz + U.camX.xyz * q.x + U.camY.xyz * q.y; let lens = iris(rnd2(), U.camZ.w) * U.camP.w;
   let ro = U.camP.xyz + U.camX.xyz * lens.x + U.camY.xyz * lens.y; let rd = normalize(U.camP.xyz + d * U.camY.w - ro);
-  var s = radiance(ro, rd); if (any(s.L != s.L)) { s.L = vec3f(0.0); }
+  var s = radiance(ro, rd); s.L += lampsThroughLens(U.camP.xyz + d * U.camY.w); if (any(s.L != s.L)) { s.L = vec3f(0.0); }
   let first = U.frame < 0.5;
   ACC[ix] = select(ACC[ix], vec4f(0.0), first) + vec4f(s.L, 1.0);
   AOA[ix] = select(AOA[ix], vec4f(0.0), first) + vec4f(s.alb, min(s.depth, 100.0));

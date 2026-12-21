@@ -110,15 +110,16 @@ export class ShapeImpl {
   get top(): P3 { const q = this.pos; return [q[0], heightAt([this], q[0], q[2]), q[2]]; }
   get center(): P3 { const b = this.box; return b[0].map((x, i) => (x + b[1][i]) / 2) as P3; }
 
-  /** @internal */ _compiled(): { sdf: Instance; exact: boolean; lip: number } {
+  /** @internal lip: the slope the tracer steps by; proved: the bound interval arithmetic can guarantee */
+  _compiled(): { sdf: Instance; exact: boolean; lip: number; proved: number } {
     let c = COMPILED.get(this.node);
     if (!c) {
       let exact = true;
       const make = (grad: boolean) => compile(this.node, grad ? 'sdf' : 'sdf-plain', this.tag || this.node.op, kb => { const d = emitNode(kb, this.node, kb.input('p', 'v3'), []); return grad ? withGradient(kb, d) : [d]; });
       let sdf: Instance;
       try { sdf = make(true); } catch (e) { if (!(e instanceof NoGradient)) throw e; exact = false; sdf = make(false); }
-      const lip = boundsOf(sdf, grow(this.node.box, 0.005))[0].lip;
-      c = { sdf, exact: exact && sdf.program.roots.length === 2, lip };
+      const box = grow(this.node.box, 0.005), proved = boundsOf(sdf, box)[0].lip, lip = proved <= 1.3 ? proved : Math.min(proved, Math.max(1, 1.2 * steepest(sdf, box) + 0.05));
+      c = { sdf, exact: exact && sdf.program.roots.length === 2, lip, proved };
       COMPILED.set(this.node, c);
     }
     return c;
@@ -126,6 +127,18 @@ export class ShapeImpl {
   /** @internal distance from a world point */
   _dist(x: number, y: number, z: number): number { const c = this._compiled(), q = applyT(this.rot, [x - this.pos[0], y - this.pos[1], z - this.pos[2]]); return c.sdf.program.js()(q[0], q[1], q[2], c.sdf.data); }
   /** @internal */ _solids(): ShapeImpl[] { return [this]; }
+}
+/** the steepest slope found at 700 points of the box. The proof adds up terms that never peak together and is often four
+ *  times too careful, which costs four times the steps. The tracer looks for a change of sign, so should a sharper spot
+ *  hide between the points, what can go wrong is a missed sliver, not a hole */
+function steepest(sdf: Instance, box: Box): number {
+  const f = sdf.program.js(), d = sdf.data, e = 1e-5; let most = 0;
+  for (let i = 1; i <= 700; i++) {
+    const [x, y, z] = [0.8191725134, 0.6710436067, 0.5497004779].map((g, k) => box[0][k] + ((i * g) % 1) * (box[1][k] - box[0][k]));
+    const g = Math.hypot(f(x + e, y, z, d) - f(x - e, y, z, d), f(x, y + e, z, d) - f(x, y - e, z, d), f(x, y, z + e, d) - f(x, y, z - e, d)) / (2 * e);
+    if (g > most) most = g;
+  }
+  return most;
 }
 export type Shape = ShapeImpl;
 const wrap = (s: ShapeImpl): Shape => guard(s, 'a shape');
