@@ -14,7 +14,7 @@ import type { GridField, Nest } from './nest.ts';
 import { lanesOf } from './ir.ts';
 import type { StateSpec } from './front.ts';
 
-export interface Schedule { refresh: number; margin: number; read: 'cache' | 'direct'; group: number; /** how many of the loops over 27 cells are written out */ unroll: number; fix: Record<string, number> }
+export interface Schedule { refresh: number; margin: number; read: 'cache' | 'direct'; group: number; /** how many of the loops over 27 cells are written out */ unroll: number; fix: Record<string, number>; /** report cells that hold more than this, since the scales were chosen for less */ crowd?: { field: string; most: number } }
 export const HALO = 8, CELLS = 64;
 export interface Layout { row: Map<string, { row: number; c: number }>; rows: number; sum: Map<string, number>; plain: Map<string, number>; still: Map<string, number>; strides: { sum: number; plain: number; still: number }; lanes: Map<string, number> }
 export function layoutOf(state: StateSpec, grid: GridField[]): Layout {
@@ -157,6 +157,7 @@ export function cellShader(n: Nest, L: Layout, S: Schedule, solid?: string): str
   var at = array<vec3i, ${around.length}>(${around.map(o => `vec3i(${o})`).join(', ')}); var solid: array<f32, ${around.length}>;
   for (var i = 0; i < ${around.length}; i++) { solid[i] = solidAt(vec3i(cell) + at[i]); }` : ''}
   ${main.join('\n  ')}
+  ${S.crowd && n.clears.includes(S.crowd.field) ? `if (GA[a * ${L.strides.sum}u + ${L.sum.get(S.crowd.field)!}u] > ${Math.min(2 ** 31 - 1, S.crowd.most * 2 ** S.fix[S.crowd.field])}) { atomicStore(&LOST[1], 1u); }` : ''}
   ${clear}
 }`;
   return `// ${n.label}\n${HEAD(n.slots.length)}${declare(body).replace('array<atomic<i32>>', 'array<i32>')}${/\bnoised\(|\bcell3\(/.test(body.replace(solid ?? '', '')) && !solid ? NOISE_WGSL : ''}${body}\n`;

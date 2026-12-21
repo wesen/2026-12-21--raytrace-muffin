@@ -2,8 +2,7 @@
 // scene's solids to it.
 import type { Assembled } from '../render/assemble.ts';
 import { FIELD as FIELD_WGSL, STRUCTS } from '../render/kernel.ts';
-import { sweep } from '../sweep/front.ts';
-import { MPM, MPM_STATE } from '../sweep/mpm.ts';
+import { mpm } from '../sweep/mpm.ts';
 import { lower } from '../sweep/nest.ts';
 import { Sim } from '../sweep/run.ts';
 import type { SimGiven } from '../sweep/run.ts';
@@ -35,8 +34,8 @@ export class Compiled implements Solver {
   sim: Sim; plan: Plan;
   private constructor(sim: Sim, plan: Plan) { this.sim = sim; this.plan = plan; }
   static async create(dev: GPUDevice, p: Plan, a: Assembled, pipe: MakePipe, schedule: Partial<Schedule> = {}): Promise<Compiled> {
-    const c2 = p.c * p.c, s = sweep(MPM_STATE, p.h, q => MPM.step(q, { h: p.h, dt: p.dt, g: 9.81, nu: p.mu / p.rho, c2, tension: 0.0004 * c2, forget: FORGET, limit: 0.12, full: PER_CELL, dim: p.dim }));
-    return new Compiled(await Sim.create(dev, pipe, lower(s), MPM_STATE, s.params, { dim: p.dim, ...start(p), solid: sceneSolid(dev, p, a) }, schedule), p);
+    const c2 = p.c * p.c, s = mpm({ h: p.h, dt: p.dt, g: 9.81, nu: p.mu / p.rho, c2, tension: 0.0004 * c2, forget: FORGET, limit: 0.12, full: PER_CELL, dim: p.dim });
+    return new Compiled(await Sim.create(dev, pipe, lower(s), s.state, s.params, { dim: p.dim, ...start(p), solid: sceneSolid(dev, p, a) }, schedule), p);
   }
   frame(): void { this.sim.advance(this.plan.perFrame); }
   pack(into: GPUBuffer): void { this.sim.pack(this.plan.dt, into); }

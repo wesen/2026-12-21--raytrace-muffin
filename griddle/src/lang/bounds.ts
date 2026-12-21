@@ -41,6 +41,10 @@ export function bounds(roots: V[], env: BoundEnv, note?: (code: string, v: V) =>
       }
       case 'div': {
         const least = Math.min(...y.lo.map((l, i) => (l > 0 ? l : y.hi[i] < 0 ? -y.hi[i] : 0)));
+        // x / length(x) is a direction: no component can pass 1, however little is known about x
+        const by = args[1].kind === 'splat' ? (args[1] as any).arg(0) as V : args[1], long = by.kind === 'max' ? ((by as any).args as V[]) : [by];
+        const unit = long.some(q => q.kind === 'length' && (q as any).arg(0) === args[0]);
+        if (unit && least > 0) return pt(i => { const c = corners(i, (p, q) => p / q); return [Math.max(-1, c[0]), Math.min(1, c[1])]; }, L[0] / least + times(Mx(), L[1]) / least ** 2);
         if (least === 0) { note?.('div-by-zero', v); return { lo: new Array(n).fill(-INF), hi: new Array(n).fill(INF), lip: INF }; }
         return pt(i => corners(i, (p, q) => p / q), L[0] / least + times(Mx(), L[1]) / least ** 2);
       }

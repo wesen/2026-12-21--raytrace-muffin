@@ -89,7 +89,7 @@ export class Sim {
   b: Record<string, GPUBuffer> = {}; step = 0; live = 0; cycles = 0; code: Record<string, string> = {}; private born: Uint32Array; private cur = 0;
   private pipes: Record<string, GPUComputePipeline> = {}; private groups = new Map<string, GPUBindGroup>(); private names = new Map<Nest, string>(); private queued = 0;
   private constructor(dev: GPUDevice, low: Lowered, state: StateSpec, given: SimGiven, S: Schedule) {
-    this.dev = dev; this.low = low; this.state = state; this.given = given; this.L = layoutOf(state, low.grid); this.S = { ...S, fix: { ...Object.fromEntries(low.grid.filter(g => g.kind === 'sum').map(g => [g.name, 20])), ...S.fix } };
+    this.dev = dev; this.low = low; this.state = state; this.given = given; this.L = layoutOf(state, low.grid); this.S = { ...S, fix: { ...low.fix, ...S.fix }, crowd: low.ranges.weight && low.grid.some(g => g.name === low.ranges.weight) ? { field: low.ranges.weight, most: low.occupancy } : undefined };
     this.blocks = given.dim.map(x => Math.ceil(x / 4)) as [number, number, number]; this.cap = this.blocks[0] * this.blocks[1] * this.blocks[2]; this.born = new Uint32Array(given.n);
   }
   static async create(dev: GPUDevice, pipe: MakePipe, low: Lowered, state: StateSpec, params: Param[], given: SimGiven, schedule: Partial<Schedule> = {}): Promise<Sim> {
@@ -148,11 +148,11 @@ export class Sim {
     enc.copyBufferToBuffer(this.b.Q, 0, into, 0, Math.min(into.size, this.b.Q.size)); this.dev.queue.submit([enc.finish()]);
   }
   /** for tests: every field in the order the particles were given, and what went wrong */
-  async read(): Promise<{ fields: Record<string, Float32Array>; lost: number; full: boolean; slots: number; home: number; active: number }> {
+  async read(): Promise<{ fields: Record<string, Float32Array>; lost: number; full: boolean; slots: number; home: number; active: number; crowded: boolean }> {
     const get = async (b: GPUBuffer) => { const m = this.dev.createBuffer({ size: b.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), c = this.dev.createCommandEncoder(); c.copyBufferToBuffer(b, 0, m, 0, b.size); this.dev.queue.submit([c.finish()]); await m.mapAsync(GPUMapMode.READ); const r = m.getMappedRange().slice(0); m.destroy(); return r; };
     const [P, N, lost, args, near] = await Promise.all([get(this.b[`P${this.cur}`]), get(this.b[`N${this.cur}`]), get(this.b.LOST), get(this.b.ARGS), get(this.b.NEAR)]), f = new Float32Array(P), id = new Uint32Array(N), w0 = new Uint32Array(near), fields: Record<string, Float32Array> = {};
     for (const [k, s] of Object.entries(this.state)) if (s.on === 'particle') { const m = lanesOf(s.ty), out = (fields[k] = new Float32Array(this.given.n * m)); for (let c = 0; c < m; c++) { const w = this.L.row.get(`${k}.${c}`)!; for (let j = 0; j < this.given.n; j++) out[id[2 * j + 1] * m + c] = f[(j * this.L.rows + w.row) * 4 + w.c]; } }
-    return { fields, lost: new Uint32Array(lost)[0], full: w0[10] !== 0, slots: w0[9], home: new Uint32Array(args)[0], active: w0[0] };
+    return { fields, lost: new Uint32Array(lost)[0], crowded: new Uint32Array(lost)[1] !== 0, full: w0[10] !== 0, slots: w0[9], home: new Uint32Array(args)[0], active: w0[0] };
   }
   destroy(): void { Object.values(this.b).forEach(b => b.destroy()); }
 }

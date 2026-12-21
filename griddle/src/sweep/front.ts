@@ -18,7 +18,7 @@ import type { FTy, On, SV } from './ir.ts';
 export interface Param { key: string; name: string; value: Num }
 export class Field { v: SV; ty: FTy; on: On; label: string; constructor(v: SV, ty: FTy, on: On, label: string) { this.v = v; this.ty = ty; this.on = on; this.label = label; } }
 /** `place` marks the particles' position, in cells: scatter and gather use it to find a particle's 27 cells */
-export interface StateSpec { [key: string]: { ty: FTy; on: On; still?: boolean; place?: boolean } }
+export interface StateSpec { [key: string]: { ty: FTy; on: On; still?: boolean; place?: boolean; /** values it can have; range.ts checks that the step keeps to it */ range?: [number, number] } }
 export interface Sweep { mod: any; fn: any; bodies: any; params: Param[]; state: StateSpec; before: string }
 
 class BodyBuilder extends KernelBuilder {

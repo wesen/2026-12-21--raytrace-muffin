@@ -2,11 +2,10 @@
 // reference written by hand from the equations.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sweep } from '../src/sweep/front.ts';
 import { lower } from '../src/sweep/nest.ts';
 import type { Options } from '../src/sweep/nest.ts';
 import { Cpu } from '../src/sweep/cpu.ts';
-import { MPM, MPM_STATE } from '../src/sweep/mpm.ts';
+import { mpm } from '../src/sweep/mpm.ts';
 import { reference } from '../src/sim/reference.ts';
 import { rng } from '../src/api/random.ts';
 import { Sim, solidGrid } from '../src/sweep/run.ts';
@@ -19,12 +18,12 @@ for (let z = 0; z < dim[2]; z++) for (let y = 0; y < dim[1]; y++) for (let x = 0
 const r = rng(3), rows: number[] = []; for (let x = 0; x < 9; x++) for (let y = 0; y < 8; y++) for (let z = 0; z < 8; z++) rows.push(6 + x / 2 + r.pm(0.1), 7.5 + y / 2 + r.pm(0.1), 7 + z / 2 + r.pm(0.1), 0, 0.4, -0.9, 0.2, 0, ...new Array(12).fill(0));
 const particles = new Float32Array(rows), n = rows.length / 20;
 const given = { h, dt, g: 9.81, nu: mu / rho, c2: c * c, tension: (0.0004 * rho * c * c) / rho, forget: 0.03, limit: 1e9, full: 8, dim };
-const compile = (o: Options = {}) => { const s = sweep(MPM_STATE, h, q => MPM.step(q, given)); return { s, l: lower(s, o) }; };
+const compile = (o: Options = {}) => { const s = mpm(given); return { s, l: lower(s, o) }; };
 const STEPS = 150, want = reference({ dim, h, dt, g: 9.81, rho, mu, c2: c * c, tension: 0.0004 * rho * c * c, particles, obstacle: solid }, STEPS);
 
 test('compiled for the CPU, the step equals the reference, with and without each rewrite', t => {
   for (const o of [{ merge: false, rotate: false }, { rotate: false }, { merge: false }, {}] as Options[]) {
-    const { s, l } = compile(o), cpu = new Cpu(l, MPM_STATE, s.params, { dim, n, solid });
+    const { s, l } = compile(o), cpu = new Cpu(l, s.state, s.params, { dim, n, solid });
     for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) { cpu.P.x[i * 3 + k] = particles[i * 20 + k]; cpu.P.v[i * 3 + k] = particles[i * 20 + 4 + k]; }
     const t0 = performance.now(); cpu.advance(STEPS); const ms = performance.now() - t0;
     let dx = 0, dv = 0, moved = 0; for (let i = 0; i < n * 3; i++) { dx = Math.max(dx, Math.abs(cpu.P.x[i] - want.x[i])); dv = Math.max(dv, Math.abs(cpu.P.v[i] - want.v[i])); moved = Math.max(moved, Math.abs(want.x[i] - particles[Math.floor(i / 3) * 20 + (i % 3)])); }
@@ -35,7 +34,7 @@ test('compiled for the CPU, the step equals the reference, with and without each
 const X = new Float32Array(n * 3), V = new Float32Array(n * 3); for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) { X[i * 3 + k] = particles[i * 20 + k]; V[i * 3 + k] = particles[i * 20 + 4 + k]; }
 const dev = await device(), pipe = pipes(dev);
 const gpu = async (steps: number, born = new Uint32Array(n), schedule: Partial<Schedule> = {}, limit = 0.12) => {
-  const s = sweep(MPM_STATE, h, q => MPM.step(q, { ...given, limit })), sim = await Sim.create(dev, pipe, lower(s), MPM_STATE, s.params, { dim, n, init: { x: X, v: V }, born, solid: solidGrid(dev, dim, solid) }, schedule);
+  const s = mpm({ ...given, limit }), sim = await Sim.create(dev, pipe, lower(s), s.state, s.params, { dim, n, init: { x: X, v: V }, born, solid: solidGrid(dev, dim, solid) }, schedule);
   sim.advance(steps); const r = await sim.read(); sim.destroy(); return r;
 };
 const apart = (a: ArrayLike<number>, b: ArrayLike<number>) => { let d = 0; for (let i = 0; i < a.length; i++) d = Math.max(d, Math.abs(a[i] - b[i])); return d; };
@@ -56,8 +55,8 @@ test('compiled for the GPU, the step follows the reference under every schedule,
 });
 test('particles that appear in the middle of a cycle are felt from their first step', async t => {
   // one particle in three is there at the start, the others come one by one: the unfused steps on the CPU say what is right
-  const born = Uint32Array.from({ length: n }, (_, i) => (i % 3 ? Math.floor((i * 7919) % 101) : 0)), s = sweep(MPM_STATE, h, q => MPM.step(q, given)), cpu = new Cpu(lower(s, { rotate: false }), MPM_STATE, s.params, { dim, n, solid, born });
-  assert.throws(() => new Cpu(lower(sweep(MPM_STATE, h, q => MPM.step(q, given))), MPM_STATE, s.params, { dim, n, solid, born }), /not fused/);
+  const born = Uint32Array.from({ length: n }, (_, i) => (i % 3 ? Math.floor((i * 7919) % 101) : 0)), s = mpm(given), cpu = new Cpu(lower(s, { rotate: false }), s.state, s.params, { dim, n, solid, born });
+  assert.throws(() => new Cpu(lower(mpm(given)), s.state, s.params, { dim, n, solid, born }), /not fused/);
   cpu.P.x.set(X); cpu.P.v.set(V); cpu.advance(STEPS); const g = await gpu(STEPS, born), dx = apart(g.fields.x, cpu.P.x);
   t.diagnostic(`differs by ${dx.toExponential(1)} cells`); assert.ok(dx < 1e-3, `positions differ by ${dx}`); assert.equal(g.lost, 0);
 });

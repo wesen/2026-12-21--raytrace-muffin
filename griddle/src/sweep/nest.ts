@@ -16,6 +16,8 @@ import { cse } from '../lang/passes.ts';
 import { args, at, lanesOf, order, still } from './ir.ts';
 import type { FTy, SV } from './ir.ts';
 import type { Param, Sweep } from './front.ts';
+import { ranges, scales } from './range.ts';
+import type { Ranges } from './range.ts';
 import { Scalars, numOf } from './scalar.ts';
 
 export interface GridField { name: string; ty: FTy; kind: 'sum' | 'plain' | 'still' }
@@ -31,7 +33,7 @@ export interface Nest {
   slots: OutSlot[]; pack: (params: Param[]) => number[];
   stats: { sumsMerged: number; ops: number };
 }
-export interface Lowered { first: Nest[]; again: Nest[]; last: Nest[]; still: Nest | null; grid: GridField[]; text: string[] }
+export interface Lowered { first: Nest[]; again: Nest[]; last: Nest[]; still: Nest | null; grid: GridField[]; text: string[]; ranges: Ranges; /** bits after the point of each sum */ fix: Record<string, number>; occupancy: number }
 
 // ------------------------------------------------------------------ rewrites on fields
 /** copy a GK function's values into another function */
@@ -60,16 +62,25 @@ const aim = (tk as any).pass('aim scatters').each((v: any) => {
   const label = at(v.uses[0]).label; v.replaceWith((b: any) => b.scatter(...args(v), { ...at(v), label }));
 });
 const particleOp = (v: SV) => v.kind === 'scatter' || v.kind === 'gather' || v.kind === 'each';
-/** when can an op run at the earliest: how many times must everything before it have finished? */
+/** Which stage does an op run in? At first the earliest possible: how many times must everything before it have finished?
+ *  Then each op moves as late as its readers allow, so that small ops join a pass that exists instead of having their own.
+ *  New state is always written in the last stage: until then every pass may still read the old one */
 export function stages(roots: SV[]): Map<SV, number> {
   const st = new Map<SV, number>(), quiet = new Map<SV, boolean>();
   for (const v of order(roots)) {
     let s = 0;
     for (const a of args(v)) {
       if (a.kind === 'field' || still(a, quiet)) continue;
-      const t = st.get(a)!; s = Math.max(s, a.kind === 'scatter' || particleOp(a) !== particleOp(v) ? t + 1 : t);
+      const t = st.get(a)!; s = Math.max(s, a.kind === 'scatter' ? t + 1 : t); // in a stage, cells go first: particles may read what they made
     }
     st.set(v, s);
+  }
+  const all = order(roots), last = Math.max(0, ...st.values()), outs = new Set(roots), end = new Set(roots.filter(v => v.kind !== 'scatter'));
+  for (const v of [...all].reverse()) {
+    if (!st.has(v) || v.kind === 'field' || still(v, quiet)) continue;
+    const readers = all.filter(q => args(q).includes(v)); let s = end.has(v) ? last : outs.has(v) ? st.get(v)! : Infinity;
+    for (const q of readers) s = Math.min(s, still(q, quiet) ? 0 : v.kind === 'scatter' ? st.get(q)! - 1 : st.get(q)!);
+    if (s !== Infinity) st.set(v, Math.max(s, st.get(v)!));
   }
   return st;
 }
@@ -137,7 +148,9 @@ export function nests(s: Sweep, fn: any, tag: string): { list: Nest[]; grid: Gri
     if (cellOps.length) list.push(finish(cellOps.map(name).join(', '), 'cell', (S, root) => {
       const reads = new Set<string>(), memo = new Map<SV, V[]>(), here = new Set(cellOps);
       const value = (v: SV): V[] => { let r = memo.get(v); if (!r) { r = here.has(v) ? S.lower(s.bodies.fn(at(v).body).entry.terminator.args, feeder(S, n => { const m = /^(.*)@(.*)$/.exec(n), a = args(v)[at(v).names.indexOf(m ? m[1] : n)]; if (m) { reads.add(use(a)); return comps(S, `C.${name(a)}@${m[2]}`, at(a).ty); } return value(a); }, key => (key === 'cell' ? comps(S, 'cell', 'v3') : null))).flat() : (reads.add(use(v)), comps(S, `C.${name(v)}`, at(v).ty)); memo.set(v, r); } return r; };
-      const writes = cellOps.flatMap(v => { use(v); return value(v).map((x, c) => ({ field: name(v), c, root: root(x) })); });
+      // a value that only this pass reads need not be stored
+      const kept = cellOps.filter(v => all.some(q => args(q).includes(v) && !here.has(q)));
+      const writes = kept.flatMap(v => { use(v); return value(v).map((x, c) => ({ field: name(v), c, root: root(x) })); });
       return { rounds: [], writes, reads: [...reads], clears: [] };
     }));
     const adds = all.filter(v => v.kind === 'scatter' && st.get(v) === k), state = Object.entries(o).filter(([, v]) => v.kind !== 'field' && particleOp(v) && v.kind !== 'scatter' && st.get(v) === k);
@@ -164,6 +177,7 @@ export function nests(s: Sweep, fn: any, tag: string): { list: Nest[]; grid: Gri
         if (v.kind === 'field') x = comps(S, `P.${at(v).key}`, at(v).ty);
         else if (v.kind === 'each') x = S.lower(s.bodies.fn(at(v).body).entry.terminator.args, feeder(S, n => value(args(v)[at(v).names.indexOf(n)]), () => null)).flat();
         else if (v.kind === 'gather') {
+          if (st.get(v) !== k) throw new Error(`${name(v)} is gathered in one pass and read in a later one: keeping a value per particle between passes is not implemented`);
           const r = roundOf.get(v)!, f = open(r), memoP = new Map();
           x = S.lower(s.bodies.fn(at(v).body).entry.terminator.args, inputs(v, r, f)).flat().map(c => {
             // terms that differ only in what varies along x are added there: one running sum instead of several
@@ -191,9 +205,11 @@ function stillNest(s: Sweep, fields: SV[]): Nest {
     return { rounds: [], writes: fields.flatMap(v => value(v, [0, 0, 0]).map((x, c) => ({ field: at(v).label, c, root: root(x) }))), reads: [], clears: [] };
   });
 }
-export interface Options { merge?: boolean; rotate?: boolean }
+export interface Options { merge?: boolean; rotate?: boolean; /** the most that particles' weights may add up to in one cell. The solver reports it when a cell holds more */ occupancy?: number }
 export function lower(s: Sweep, opt: Options = {}): Lowered {
-  if (opt.merge !== false) { s.mod.apply(merge(s)); s.mod.apply((tk as any).std.dce); }
+  // before any rewrite: the ranges belong to the equations
+  const occupancy = opt.occupancy ?? 16, r = ranges(s, occupancy, s.params[0].value as number), fix = scales(r, occupancy);
+  if (opt.merge !== false) { for (let k = 0; k < 4; k++) s.mod.apply(merge(s)); s.mod.apply((tk as any).std.dce); }
   s.mod.apply(aim);
   const text = [String(s.mod.fn('step'))], cut = opt.rotate === false ? null : rotate(s), grid = new Map<string, GridField>();
   const go = (fn: any, tag: string) => { const r = nests(s, fn, tag); r.grid.forEach(g => { const have = grid.get(g.name); if (!have || g.kind === 'sum') grid.set(g.name, g); }); return r.list; };
@@ -202,5 +218,5 @@ export function lower(s: Sweep, opt: Options = {}): Lowered {
   // a sum starts from zero: the last pass that reads it, if it walks the cells, leaves zeros behind
   for (const l of new Set([again, last])) for (const g of grid.values()) if (g.kind === 'sum') { const readers = l.filter(n => n.reads.includes(g.name)), end = readers.at(-1); if (!end) continue; if (end.domain !== 'cell') throw new Error(`${g.name} is last read by a pass over particles: clearing it needs a pass of its own, which is not implemented`); end.clears.push(g.name); }
   const quiet = new Map<SV, boolean>(), fields = order(Object.values(outs(step))).filter(v => still(v, quiet) && [...grid.keys()].includes(at(v).label));
-  return { first, again, last, still: fields.length ? stillNest(s, fields) : null, grid: [...grid.values()], text };
+  return { first, again, last, still: fields.length ? stillNest(s, fields) : null, grid: [...grid.values()], text, ranges: r, fix, occupancy };
 }
