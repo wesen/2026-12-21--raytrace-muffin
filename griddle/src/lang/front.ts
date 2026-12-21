@@ -18,6 +18,7 @@ import { Griddled, near } from '../problem.ts';
 /** what an expression can be while the front end runs. Everything but `v` exists only at compile time. */
 export type Val =
   | { v: V }
+  | { mat: V[] }                           // a 3 x 3 matrix, as its three columns: it never reaches the IR as such
   | { host: unknown; path: Path }          // a captured value, not used yet
   | { list: Val[] }                        // an array that is not a vector
   | { rec: Record<string, Val> }           // an options object: { size: mm(9) }
@@ -52,6 +53,8 @@ export class KernelBuilder {
   calls: number[] = [];
   inputs = new Map<string, V>();
   consts = new Map<string, V>();
+  /** inputs whose neighbours may be read, as in solid.at(1, 0, 0) (src/sweep) */
+  stencils = new Set<string>();
   slotBy = new Map<string, V>();
   here: Node | null = null;
   count = 0;
@@ -115,6 +118,7 @@ export class KernelBuilder {
   /** turn a compile-time value into an IR value */
   val(x: Val, n: Node | null = null): V {
     if ('v' in x) return x.v;
+    if ('mat' in x) return this.fail(n, 'matrix', 'a matrix, where a number or a vector is needed');
     if ('str' in x) return this.k(parseColor(x.str));
     if ('list' in x) {
       if (x.list.length < 2 || x.list.length > 4) this.fail(n, 'not-a-vector', `an array of ${x.list.length} is not a vector: vectors have 2 to 4 numbers`);
@@ -206,13 +210,15 @@ export class KernelBuilder {
       case 'Identifier': return this.name(n);
       case 'UnaryExpression':
         if (n.operator === '!') return { v: this.op('not', [this.cond(n.argument)], { ty: 'b' }) };
-        if (n.operator === '-') return { v: this.lane('neg', [this.num(n.argument)], n) };
+        if (n.operator === '-') { const x = this.expr(n.argument); return 'mat' in x ? { mat: x.mat.map(c => this.lane('neg', [c], n)) } : { v: this.lane('neg', [this.val(x, n.argument)], n) }; }
         if (n.operator === '+') return { v: this.num(n.argument) };
         break;
       case 'BinaryExpression': {
         const kind = BIN[n.operator];
         if (!kind) this.fail(n, 'operator', `the operator ${n.operator} has no meaning on the GPU's floats`);
-        return { v: this.lane(kind, [this.num(n.left), this.num(n.right)], n) };
+        const l = this.expr(n.left), r = this.expr(n.right);
+        if ('mat' in l || 'mat' in r) return this.matrix(n, kind, l, r);
+        return { v: this.lane(kind, [this.val(l, n.left), this.val(r, n.right)], n) };
       }
       case 'LogicalExpression':
         if (n.operator === '??') { const a = this.expr(n.left); return 'host' in a && a.host == null ? this.expr(n.right) : a; }
@@ -246,6 +252,19 @@ export class KernelBuilder {
     }
     return this.fail(n, 'outside', `${n.type} is outside what a kernel understands`);
   }
+  matrix(n: Node, kind: string, a: Val, b: Val): Val {
+    if ('mat' in a && 'mat' in b) {
+      if (kind === 'add' || kind === 'sub') return { mat: a.mat.map((c, i) => this.lane(kind, [c, b.mat[i]], n)) };
+      if (kind === 'mul') return { mat: b.mat.map(c => this.turn(a.mat, c)) };
+    } else if ('mat' in a) {
+      const x = this.val(b, n);
+      if (kind === 'mul' && tyOf(x) === 'v3') return { v: this.turn(a.mat, x) };
+      if ((kind === 'mul' || kind === 'div') && tyOf(x) === 'f') return { mat: a.mat.map(c => this.lane(kind, [c, x], n)) };
+    } else if ('mat' in b && kind === 'mul') { const x = this.val(a, n); if (tyOf(x) === 'f') return { mat: b.mat.map(c => this.lane('mul', [x, c], n)) }; }
+    return this.fail(n, 'matrix', 'matrices are added to matrices, and multiplied by matrices, vectors [x, y, z] and numbers');
+  }
+  /** a matrix, as columns, times a vector */
+  turn(m: V[], x: V): V { return m.map((c, i) => this.lane('mul', [c, this.comp(x, i)])).reduce((p, q) => this.lane('add', [p, q])); }
   pick(n: Node | null, c: V, a: V, b: V): V {
     const ta = tyOf(a), tb = tyOf(b);
     if (ta === tb) return this.op('select', [c, a, b], { ty: ta });
@@ -278,6 +297,10 @@ export class KernelBuilder {
       if (f === 'random') this.fail(n, 'random', 'Math.random would give every sample a different object', 'use noise(p) or cells(p, { size }), which depend only on the point');
       return this.builtin(n, MATH_ALIAS[f] ?? f, n.arguments.map((a: Node) => this.expr(a)), `Math.${f}`);
     }
+    if (c.type === 'MemberExpression' && !c.computed && c.property.name === 'at' && this.stencils.size) {
+      const o = this.expr(c.object);
+      if ('v' in o && o.v.kind === 'in' && this.stencils.has((o.v as any).attrs.key)) return { v: this.input(`${(o.v as any).attrs.key}@${n.arguments.map((a: Node) => this.known(this.expr(a), a, 'which neighbour')).join(',')}`, tyOf(o.v)) };
+    }
     const f = this.expr(c);
     const args = n.arguments.map((a: Node) => this.expr(a));
     if ('local' in f) return this.inline(n, f.owner, f.local, args, this.frame.path, f.scope);
@@ -295,7 +318,12 @@ export class KernelBuilder {
     const v = (i: number) => { if (!args[i]) this.fail(n, 'arguments', `${shown} needs ${i + 1} arguments`); return this.val(args[i], n.arguments?.[i] ?? n); };
     const opt = (i: number, key: string): Val | undefined => { const o = args[i]; return o && ('rec' in o ? o.rec[key] : 'host' in o && o.host && typeof o.host === 'object' ? (key in o.host ? { host: (o.host as any)[key], path: [...o.path, key] } : undefined) : undefined); };
     if (name.startsWith('unit:')) { const [s, o] = UNITS[name.slice(5)]; const x = v(0); return { v: this.lane('add', [this.lane('mul', [x, this.k(s)]), this.k(o)]) }; }
+    const m = (i: number): V[] => { const a = args[i]; return a && 'mat' in a ? a.mat : this.fail(n, 'arguments', `${shown} needs a matrix`); };
     switch (name) {
+      case 'transpose': { const a = m(0); return { mat: [0, 1, 2].map(i => this.op('vec', a.map(c => this.comp(c, i)), { ty: 'v3' })) }; }
+      case 'trace': return { v: m(0).map((c, i) => this.comp(c, i)).reduce((p, q) => this.lane('add', [p, q])) };
+      case 'outer': { const a = v(0), b = v(1); return { mat: [0, 1, 2].map(i => this.lane('mul', [a, this.comp(b, i)])) }; }
+      case 'diagonal': { const d = v(0); return { mat: [0, 1, 2].map(i => this.op('vec', [0, 1, 2].map(j => (i === j ? this.comp(d, tyOf(d) === 'f' ? 0 : i) : this.k(0))), { ty: 'v3' })) }; }
       case 'rgb': { const a = args[0]; if ('str' in a) return { v: this.k(parseColor(a.str)) }; return { v: v(0) }; }
       case 'clamp': return { v: this.lane('min', [this.lane('max', [v(0), args[1] ? v(1) : this.k(0)], n), args[2] ? v(2) : this.k(1)], n) };
       case 'length': { const x = args.length > 1 ? this.val({ list: args }, n) : v(0); if (tyOf(x) === 'f') this.fail(n, 'arguments', 'length needs a vector'); return { v: this.op('length', [x], { ty: 'f' }) }; }
@@ -338,7 +366,7 @@ export class KernelBuilder {
   }
 
   // ------------------------------------------------------------------ statements
-  merge(n: Node, now: Val, old: Val): Val { return this.live === this.T ? now : { v: this.pick(n, this.live, this.val(now, n), this.val(old, n)) }; }
+  merge(n: Node, now: Val, old: Val): Val { return this.live === this.T ? now : 'mat' in now && 'mat' in old ? { mat: now.mat.map((c, i) => this.pick(n, this.live, c, old.mat[i])) } : { v: this.pick(n, this.live, this.val(now, n), this.val(old, n)) }; }
   stmt(n: Node): void {
     this.here = n;
     switch (n.type) {
@@ -398,7 +426,7 @@ export class KernelBuilder {
     return this.op('or', [then, other], { ty: 'b' });
   }
   /** a `let` must hold an IR value, so that a later assignment under a condition can select against it */
-  settle(x: Val, mutable: boolean, n: Node): Val { return !mutable || 'local' in x || ('list' in x && (x.list.length < 2 || x.list.length > 4)) ? x : { v: this.val(x, n) }; }
+  settle(x: Val, mutable: boolean, n: Node): Val { return !mutable || 'local' in x || 'mat' in x || ('list' in x && (x.list.length < 2 || x.list.length > 4)) ? x : { v: this.val(x, n) }; }
   assign(e: Node): void {
     const t = e.type === 'UpdateExpression' ? e.argument : e.left;
     if (t.type !== 'Identifier') this.fail(t, 'assign-target', t.type === 'MemberExpression' ? 'vectors are values: build a new one, as in p = [p.x, 0, p.z]' : 'assign to a name');
@@ -439,14 +467,22 @@ export class KernelBuilder {
 
   /** compile a function the scene passed in, applied to these arguments */
   apply(f: Function, args: Val[], path: Path, want?: Ty): V {
+    const { r, l } = this.open(f, args, path);
+    const saved = this.frame; this.frame = { ret: null, lambda: l, path };
+    try {
+      const v = this.val(r, l.node);
+      if (want && tyOf(v) !== want) { if (tyOf(v) === 'f' && size(want) > 1) return this.splat(v, want); this.fail(l.node.body, 'result', `this returns ${tyOf(v) === 'f' ? 'a number' : tyOf(v) === 'b' ? 'a boolean' : 'a vector of ' + size(tyOf(v))}, and ${want === 'f' ? 'a number' : 'a colour [r, g, b]'} is needed here`); }
+      return v;
+    } finally { this.frame = saved; }
+  }
+  /** the same, with the result as it is: possibly a matrix */
+  open(f: Function, args: Val[], path: Path): { r: Val; l: Lambda } {
     const l = lambdaOf(f);
     if (!l) throw new Griddled({ code: 'foreign', message: 'this function was not defined in a scene file, so its source cannot be compiled' });
     this.frame = this.frame ?? { ret: null, lambda: l, path };
     const saved = this.frame; this.frame = { ret: null, lambda: l, path };
     try {
-      const r = this.val(this.inline(null, l, l.node, args, path, null), l.node);
-      if (want && tyOf(r) !== want) { if (tyOf(r) === 'f' && size(want) > 1) return this.splat(r, want); this.fail(l.node.body, 'result', `this returns ${tyOf(r) === 'f' ? 'a number' : tyOf(r) === 'b' ? 'a boolean' : 'a vector of ' + size(tyOf(r))}, and ${want === 'f' ? 'a number' : 'a colour [r, g, b]'} is needed here`); }
-      return r;
+      return { r: this.inline(null, l, l.node, args, path, null), l };
     } finally { this.frame = saved; }
   }
 }

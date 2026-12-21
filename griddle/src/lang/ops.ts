@@ -49,6 +49,9 @@ export const LANES: Record<string, Lane> = {
   ne: { n: 2, bool: true, js: (a, b) => a !== b, text: inf('!=='), wgsl: inf('!=') },
 };
 
+/** roughly what an op costs on a GPU, in additions of one component. For comparing programs, not for predicting time */
+export const COST: Record<string, number> = { const: 0, in: 0, bound: 0, vec: 0, splat: 0, swz: 0, slot: 1, div: 3, sqrt: 3, length: 6, dot: 4, cross: 6, rem: 4, exp: 6, log: 6, pow: 12, sin: 8, cos: 8, tan: 14, asin: 12, acos: 12, atan: 12, atan2: 16, smoothstep: 6, mix: 2, noise: 170, noiseg: 170, noisehv: 330, cell: 30 };
+
 // ---------------------------------------------------------------- noise
 // Gradient noise over an integer hash. The hash is pcg3d (Jarzynski and Olano 2020) on 32-bit integers, so the CPU and
 // every GPU agree on it bit for bit; the usual fract(sin(x) * 43758.5) does not survive a change of precision.

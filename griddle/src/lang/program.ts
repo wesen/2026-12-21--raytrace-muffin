@@ -6,7 +6,8 @@
 // The signature is the tree with every number replaced by "#". Two pancakes of different sizes have one signature, and so
 // do the scenes before and after a knob moved. Only a change of structure reaches the compiler, and only new code text
 // reaches the GPU driver.
-import { GK } from './ir.ts';
+import { GK, tyOf } from './ir.ts';
+import { COST, LANES, size } from './ops.ts';
 import type { Num, V } from './ir.ts';
 import { KernelBuilder } from './front.ts';
 import type { Path, Slot, Val } from './front.ts';
@@ -33,7 +34,7 @@ export interface Program {
   id: string;
   before: string;
   after: string;
-  stats: { built: number; kept: number; hoisted: number; ms: number };
+  stats: { built: number; kept: number; hoisted: number; ms: number; /** estimated cost of each root, in additions (see COST) */ cost: number[] };
   js: () => (x: number, y: number, z: number, S: ArrayLike<number>) => number;
 }
 export interface Instance { program: Program; values: Num[]; data: Float32Array }
@@ -68,6 +69,12 @@ export function read(root: any, path: Path): unknown {
   for (const p of path) x = typeof p === 'object' ? lambdaOf(x)!.captures()[p.cap] : x[p];
   return x;
 }
+/** an estimate of what one evaluation costs. A noise and its gradient at one point are one walk */
+export function costOf(root: V): number {
+  const seen = new Set<V>(), walks = new Set<V>(); let sum = 0;
+  const go = (v: V) => { if (seen.has(v)) return; seen.add(v); (v as any).args.forEach(go); if (v.kind === 'noise' || v.kind === 'noiseg') { const p = (v as any).arg(0); if (walks.has(p)) return; walks.add(p); } sum += (COST[v.kind] ?? 1) * (v.kind in LANES ? size(tyOf(v)) : 1); };
+  go(root); return sum;
+}
 const asNum = (x: unknown): Num => (typeof x === 'string' ? parseColor(x) : (x as Num));
 
 export function compile(root: object, kind: string, label: string, emit: Emit): Instance {
@@ -94,7 +101,7 @@ export function compile(root: object, kind: string, label: string, emit: Emit): 
       key, label, slots, given: kb.slots, at, floats, roots, code,
       id: hash(code.lines.join('\n') + '|' + code.out.join('|')),
       before, after: String(fn),
-      stats: { built, kept: fn.values().length, hoisted, ms: performance.now() - t0 },
+      stats: { built, kept: fn.values().length, hoisted, ms: performance.now() - t0, cost: roots.map(costOf) },
       js: () => (js ??= jsFunction(roots[0], at)),
     };
     const list = CACHE.get(key) ?? []; list.push({ program, frozen: kb.frozen }); CACHE.set(key, list);
