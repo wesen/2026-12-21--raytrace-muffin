@@ -13,7 +13,7 @@ import type { Path, Slot, Val } from './front.ts';
 import { parseColor, builtinName } from './builtins.ts';
 import { lambdaOf } from './instrument.ts';
 import { pipeline } from './passes.ts';
-import { gradient } from './grad.ts';
+import { along, gradient } from './grad.ts';
 import { splitRates, slotValues } from './rate.ts';
 import type { OutSlot } from './rate.ts';
 import { jsFunction, layout, wgslBody } from './print.ts';
@@ -88,7 +88,7 @@ export function compile(root: object, kind: string, label: string, emit: Emit): 
     mod.apply(pipeline);
     const fn = mod.fn('kernel'), roots = [...fn.entry.terminator.args] as V[];
     const { at, floats } = layout(slots.map(s => s.ty));
-    const code = wgslBody(roots, at, { p: 'p', n: 'n', age: 'age' });
+    const code = wgslBody(roots, at, { p: 'p', n: 'n', age: 'age', u: 'u' });
     let js: any;
     program = {
       key, label, slots, given: kb.slots, at, floats, roots, code,
@@ -112,5 +112,11 @@ export const boundsOf = (i: Instance, p: [number[], number[]], note?: (code: str
 export function withGradient(kb: KernelBuilder, d: V): V[] {
   const g = gradient(kb.b, d);
   return g ? [d, g] : [d];
+}
+/** distance, gradient, and the gradient's change along the input `u` (the Hessian times u): three roots, or fewer when the
+ *  distance has no gradient. Print the third with wgslBody([roots[2]], at, { p: 'p', u: 'u' }) */
+export function withCurvature(kb: KernelBuilder, d: V): V[] {
+  const g = gradient(kb.b, d); if (!g) return [d];
+  return [d, g, along(kb.b, g, kb.input('u', 'v3')) ?? kb.k([0, 0, 0])];
 }
 export type { Path, Val };

@@ -34,7 +34,7 @@ export function wgslBody(roots: V[], slotAt: number[], inputs: Record<string, st
       case 'vec': case 'splat': return `${WGSL_TY[ty]}(${a.join(', ')})`;
       case 'swz': return `${a[0]}.${at.of}`;
       case 'dot': case 'cross': case 'length': return `${v.kind}(${a.join(', ')})`;
-      case 'noise': return `noised(${a[0]}).x`; case 'noiseg': return `noised(${a[0]}).yzw`; case 'cell': return `cell3(${a[0]})`;
+      case 'noise': return `noised(${a[0]}).x`; case 'noiseg': return `noised(${a[0]}).yzw`; case 'noisehv': return `noisehv(${a[0]}, ${a[1]})`; case 'cell': return `cell3(${a[0]})`;
     }
     return LANES[v.kind].wgsl(...a);
   };
@@ -64,6 +64,7 @@ export function jsFunction(root: V, slotAt: number[]): (x: number, y: number, z:
       case 'length': return [tmp(`Math.sqrt(${a[0].map(q => `${q} * ${q}`).join(' + ')})`)];
       case 'noise': return [tmp(`H.noised(${a[0].join(', ')})[0]`)];
       case 'noiseg': { const t = tmp(`H.noised(${a[0].join(', ')})`); return [1, 2, 3].map(i => `${t}[${i}]`); }
+      case 'noisehv': { const t = tmp(`H.noisehv(${a[0].join(', ')}, [${a[1].join(', ')}])`); return [0, 1, 2].map(i => `${t}[${i}]`); }
       case 'cell': { const t = tmp(`H.cell(${a[0].join(', ')})`); return [0, 1, 2].map(i => `${t}[${i}]`); }
     }
     return Array.from({ length: n }, (_, i) => tmp(LANES[v.kind].text(...a.map(q => c(q, i)))));

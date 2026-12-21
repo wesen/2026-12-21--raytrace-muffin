@@ -7,7 +7,7 @@
 //   const   a number written in the lambda itself, or one the front end had to freeze (a loop bound)
 import { tk } from '@go-go-golems/compiler-toolkit';
 import type { AnyValue } from '@go-go-golems/compiler-toolkit';
-import { LANES, cell, noised, size } from './ops.ts';
+import { LANES, cell, noised, noisehv, size } from './ops.ts';
 import type { Ty } from './ops.ts';
 
 export type V = AnyValue;
@@ -46,6 +46,7 @@ ir
   .op('length', { args: 1, attrs: T, eval: ([a]: any) => Math.hypot(...a) })
   .op('noise', { args: 1, attrs: T, eval: ([p]: any) => noised(p[0], p[1], p[2])[0] })
   .op('noiseg', { args: 1, attrs: T, eval: ([p]: any) => noised(p[0], p[1], p[2]).slice(1) })
+  .op('noisehv', { args: 2, attrs: T, eval: ([p, q]: any) => noisehv(p[0], p[1], p[2], q) })
   .op('cell', { args: 1, attrs: T, eval: ([p]: any) => cell(p[0], p[1], p[2]) })
   // bound(x, q): x itself, plus the promise that x changes no faster than `lip` times q does. Only bounds.ts reads it;
   // the printers drop it. test/lang.test.ts checks every promise the standard library makes by sampling.

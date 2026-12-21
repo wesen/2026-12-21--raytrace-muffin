@@ -11,16 +11,23 @@ type D = V[] | null;
 export class NoGradient extends Error { op: string; constructor(op: string) { super(`${op} has no derivative`); this.op = op; } }
 
 /** append to `b` the values computing d(root)/dp; returns a v3 value, or null when root does not depend on p */
-export function gradient(b: any, root: V): V | null {
+export const gradient = (b: any, root: V): V | null => tangents(b, root, null)?.[0] ?? null;
+/** how the vector `root` changes when p moves along u: with a gradient as the root, the Hessian times u. One tangent, so it
+ *  costs about as much as evaluating the root twice, where the whole Hessian would cost six times that */
+export function along(b: any, root: V, u: V): V | null {
+  const d = tangents(b, root, u); return d && (d.length === 1 ? d[0] : b.vec(...d, { ty: tyOf(root) }));
+}
+/** forward mode. Without u, p's tangent is the identity and derivatives are v3; with u it is u and they are numbers */
+function tangents(b: any, root: V, u: V | null): D {
   const memo = new Map<V, D>();
-  const F = { ty: 'f' }, V3 = { ty: 'v3' };
+  const F = { ty: 'f' }, V3 = { ty: u ? 'f' : 'v3' };
   const k = (x: number) => b.const({ value: x, ty: 'f' });
-  const s3 = (x: V) => b.splat(x, V3);
+  const s3 = (x: V) => (u ? x : b.splat(x, V3));
   const scale = (d: V, x: V): V => b.mul(d, s3(x), V3);
   const plus = (a: V | null, c: V | null): V | null => (!a ? c : !c ? a : b.add(a, c, V3));
   const comp = (v: V, i: number): V => (tyOf(v) === 'f' ? v : isConst(v) ? k((constOf(v) as number[])[i]) : b.swz(v, { of: 'xyzw'[i], ty: 'f' }));
   const at = (d: D, i: number): V | null => (!d ? null : d[Math.min(i, d.length - 1)]);
-  const zero = () => b.const({ value: [0, 0, 0], ty: 'v3' });
+  const zero = () => (u ? k(0) : b.const({ value: [0, 0, 0], ty: 'v3' }));
   /** per component: f(i) gives that component's derivative */
   const each = (v: V, f: (i: number) => V | null): D => { const r = Array.from({ length: size(tyOf(v)) }, (_, i) => f(i)); return r.every(x => !x) ? null : r.map(x => x ?? zero()); };
 
@@ -32,8 +39,10 @@ export function gradient(b: any, root: V): V | null {
     const a = (v as any).args as V[], [x, y, z] = a;
     switch (v.kind) {
       case 'const': case 'slot': return null;
-      case 'in': return (v as any).attrs.key === 'p' ? [0, 1, 2].map(i => b.const({ value: [0, 1, 2].map(j => +(i === j)), ty: 'v3' })) : null;
+      case 'in': return (v as any).attrs.key === 'p' ? [0, 1, 2].map(i => (u ? comp(u, i) : b.const({ value: [0, 1, 2].map(j => +(i === j)), ty: 'v3' }))) : null;
       case 'bound': return d(x);
+      // a condition is constant except where it flips: the arms carry the derivative
+      case 'lt': case 'le': case 'gt': case 'ge': case 'eq': case 'ne': case 'and': case 'or': case 'not': return null;
     }
     const ds = a.map(d);
     if (ds.every(q => !q)) return null;
@@ -50,6 +59,9 @@ export function gradient(b: any, root: V): V | null {
       case 'sqrt': return each(v, i => scale(at(dx, i)!, b.div(k(0.5), b.max(c(v, i), k(1e-9), F), F)));
       case 'sin': return each(v, i => scale(at(dx, i)!, b.cos(c(x, i), F)));
       case 'cos': return each(v, i => scale(at(dx, i)!, b.neg(b.sin(c(x, i), F), F)));
+      case 'tan': return each(v, i => scale(at(dx, i)!, b.add(k(1), b.mul(c(v, i), c(v, i), F), F)));
+      case 'asin': case 'acos': return each(v, i => { const q = b.div(k(v.kind === 'asin' ? 1 : -1), b.sqrt(b.max(b.sub(k(1), b.mul(c(x, i), c(x, i), F), F), k(1e-9), F), F), F); return scale(at(dx, i)!, q); });
+      case 'atan': return each(v, i => scale(at(dx, i)!, b.div(k(1), b.add(k(1), b.mul(c(x, i), c(x, i), F), F), F)));
       case 'exp': return each(v, i => scale(at(dx, i)!, c(v, i)));
       case 'log': return each(v, i => scale(at(dx, i)!, b.div(k(1), c(x, i), F)));
       case 'atan2': return each(v, i => { const n = b.max(b.add(b.mul(c(x, i), c(x, i), F), b.mul(c(y, i), c(y, i), F), F), k(1e-12), F); return plus(at(dx, i) && scale(at(dx, i)!, b.div(c(y, i), n, F)), at(dy, i) && scale(at(dy, i)!, b.neg(b.div(c(x, i), n, F), F))); });
@@ -70,10 +82,12 @@ export function gradient(b: any, root: V): V | null {
       case 'swz': return [...(v as any).attrs.of].map(q => dx!['xyzw'.indexOf(q)]);
       case 'dot': { let s: V | null = null; for (let i = 0; i < size(tyOf(x)); i++) s = plus(s, plus(at(dx, i) && scale(at(dx, i)!, c(y, i)), at(dy, i) && scale(at(dy, i)!, c(x, i)))); return s && [s]; }
       case 'length': { let s: V | null = null; for (let i = 0; i < size(tyOf(x)); i++) s = plus(s, scale(at(dx, i)!, c(x, i))); return s && [scale(s, b.div(k(1), b.max(v, k(1e-9), F), F))]; }
-      case 'noise': { const g = b.noiseg(x, V3); let s: V | null = null; for (let i = 0; i < 3; i++) s = plus(s, scale(at(dx, i)!, c(g, i))); return s && [s]; }
+      case 'noise': { const g = b.noiseg(x, { ty: 'v3' }); let s: V | null = null; for (let i = 0; i < 3; i++) s = plus(s, scale(at(dx, i)!, c(g, i))); return s && [s]; }
+      case 'noiseg': { if (!u) throw new NoGradient(v.kind); const h = b.noisehv(x, b.vec(...[0, 1, 2].map(i => at(dx, i) ?? zero()), { ty: 'v3' }), { ty: 'v3' }); return [0, 1, 2].map(i => c(h, i)); }
+      case 'cross': return [[1, 2], [2, 0], [0, 1]].map(([i, j]) => { const t = (p: V | null, q: V) => p && scale(p, q), s = plus(plus(t(at(dx, i), c(y, j)), t(at(dy, j), c(x, i))), plus(t(at(dx, j), c(y, i)), t(at(dy, i), c(x, j))) && b.neg(plus(t(at(dx, j), c(y, i)), t(at(dy, i), c(x, j))), V3)); return s ?? zero(); });
       case 'cell': return null; // constant inside each cell
     }
     throw new NoGradient(v.kind);
   };
-  return d(root)?.[0] ?? null;
+  return d(root);
 }

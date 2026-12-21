@@ -78,6 +78,22 @@ export function noised(x: number, y: number, z: number): [number, number, number
   }
   return [n, dx, dy, dz];
 }
+/** the noise's second derivatives at (x, y, z), times the vector q */
+export function noisehv(x: number, y: number, z: number, q: number[]): [number, number, number] {
+  const i = [Math.floor(x), Math.floor(y), Math.floor(z)], f = [x - i[0], y - i[1], z - i[2]];
+  const u = f.map(t => t * t * t * (t * (t * 6 - 15) + 10)), du = f.map(t => 30 * t * t * (t * (t - 2) + 1)), ddu = f.map(t => 60 * t * (t * (2 * t - 3) + 1));
+  const r: [number, number, number] = [0, 0, 0];
+  for (let k = 0; k < 8; k++) {
+    const o = [k & 1, (k >> 1) & 1, k >> 2], g = pcg3(i[0] + o[0], i[1] + o[1], i[2] + o[2]).map(v => (v >>> 16) / 32767.5 - 1);
+    const w = o.map((s, a) => (s ? u[a] : 1 - u[a])), d = o.map((s, a) => (s ? du[a] : -du[a])), e = o.map((s, a) => (s ? ddu[a] : -ddu[a]));
+    const v = g[0] * (f[0] - o[0]) + g[1] * (f[1] - o[1]) + g[2] * (f[2] - o[2]), D = [d[0] * w[1] * w[2], w[0] * d[1] * w[2], w[0] * w[1] * d[2]];
+    const gq = g[0] * q[0] + g[1] * q[1] + g[2] * q[2], Dq = D[0] * q[0] + D[1] * q[1] + D[2] * q[2], xy = d[0] * d[1] * w[2], xz = d[0] * w[1] * d[2], yz = w[0] * d[1] * d[2];
+    r[0] += D[0] * gq + g[0] * Dq + v * (e[0] * w[1] * w[2] * q[0] + xy * q[1] + xz * q[2]);
+    r[1] += D[1] * gq + g[1] * Dq + v * (xy * q[0] + w[0] * e[1] * w[2] * q[1] + yz * q[2]);
+    r[2] += D[2] * gq + g[2] * Dq + v * (xz * q[0] + yz * q[1] + w[0] * w[1] * e[2] * q[2]);
+  }
+  return r;
+}
 /** three numbers in [0, 1), constant over each unit cell */
 export function cell(x: number, y: number, z: number): [number, number, number] {
   return pcg3(Math.floor(x), Math.floor(y), Math.floor(z)).map(v => (v >>> 8) / 16777216) as [number, number, number];
@@ -87,7 +103,7 @@ export const NOISE_MAX = 1.5;
 export const NOISE_LIP = 4.8;
 
 /** helpers the generated CPU code calls */
-export const H = { noised, cell, smoothstep: LANES.smoothstep.js as (a: number, b: number, x: number) => number };
+export const H = { noised, noisehv, cell, smoothstep: LANES.smoothstep.js as (a: number, b: number, x: number) => number };
 
 export const NOISE_WGSL = /* wgsl */ `
 fn pcg3(v0: vec3u) -> vec3u {
@@ -109,6 +125,21 @@ fn noised(p: vec3f) -> vec4f {
     let w = mix(1.0 - u, u, o); let dw = mix(-du, du, o);
     let v = dot(g, f - o); let W = w.x * w.y * w.z;
     r += vec4f(W * v, W * g + v * vec3f(dw.x * w.y * w.z, w.x * dw.y * w.z, w.x * w.y * dw.z));
+  }
+  return r;
+}
+// the noise's Hessian times q
+fn noisehv(p: vec3f, q: vec3f) -> vec3f {
+  let i = floor(p); let f = p - i;
+  let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  let du = 30.0 * f * f * (f * (f - 2.0) + 1.0); let ddu = 60.0 * f * (f * (2.0 * f - 3.0) + 1.0);
+  var r = vec3f(0.0);
+  for (var k = 0u; k < 8u; k++) {
+    let o = vec3f(f32(k & 1u), f32((k >> 1u) & 1u), f32(k >> 2u));
+    let g = vec3f(pcg3(vec3u(vec3i(i + o))) >> vec3u(16u)) / 32767.5 - 1.0;
+    let w = mix(1.0 - u, u, o); let d = mix(-du, du, o); let e = mix(-ddu, ddu, o); let v = dot(g, f - o);
+    let D = vec3f(d.x * w.y * w.z, w.x * d.y * w.z, w.x * w.y * d.z); let xy = d.x * d.y * w.z; let xz = d.x * w.y * d.z; let yz = w.x * d.y * d.z;
+    r += D * dot(g, q) + g * dot(D, q) + v * vec3f(e.x * w.y * w.z * q.x + xy * q.y + xz * q.z, xy * q.x + w.x * e.y * w.z * q.y + yz * q.z, xz * q.x + yz * q.y + w.x * w.y * e.z * q.z);
   }
   return r;
 }

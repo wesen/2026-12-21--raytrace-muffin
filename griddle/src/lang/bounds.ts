@@ -35,7 +35,9 @@ export function bounds(roots: V[], env: BoundEnv, note?: (code: string, v: V) =>
       case 'neg': return pt(i => [-x.hi[i], -x.lo[i]], L[0]);
       case 'mul': {
         if (args[0] === args[1]) return pt(i => { const m = mag(x)[i]; return [x.lo[i] > 0 || x.hi[i] < 0 ? Math.min(x.lo[i] ** 2, x.hi[i] ** 2) : 0, m * m]; }, times(2 * Mx(), L[0]));
-        return pt(i => corners(i, (p, q) => p * q), times(My(), L[0]) + times(Mx(), L[1]));
+        // one number times a vector: every component moves with it, by its own size
+        const one = (k: number, other: Bound) => (args[k].kind === 'splat' ? times(Math.hypot(...mag(other)), of((args[k] as any).arg(0)).lip) : times(Math.max(...mag(other)), L[k]));
+        return pt(i => corners(i, (p, q) => p * q), one(0, y) + one(1, x));
       }
       case 'div': {
         const least = Math.min(...y.lo.map((l, i) => (l > 0 ? l : y.hi[i] < 0 ? -y.hi[i] : 0)));
@@ -55,19 +57,20 @@ export function bounds(roots: V[], env: BoundEnv, note?: (code: string, v: V) =>
         return pt(i => { const c = corners(i, (p, q) => Math.max(0, p) ** q); return c; }, L[1] ? INF : times(L[0], Math.max(e * hi ** (e - 1), lo > 0 || e >= 1 ? e * lo ** (e - 1) : INF)));
       }
       case 'smoothstep': { const w = Math.min(...y.lo.map((l, i) => l - x.hi[i])); return pt(() => [0, 1], L[0] || L[1] ? INF : L[2] ? (1.5 * L[2]) / Math.max(w, 1e-30) : 0); }
-      case 'mix': return pt(i => { const lo = Math.min(x.lo[i], y.lo[i]), hi = Math.max(x.hi[i], y.hi[i]), inside = z.lo[i] >= 0 && z.hi[i] <= 1, w = inside ? 0 : (hi - lo) * Math.max(-z.lo[i], z.hi[i] - 1); return [lo - w, hi + w]; }, Math.max(L[0], L[1]) * Math.max(1, ...mag(z)) + times(Math.max(...y.hi.map((h, i) => Math.max(Math.abs(h - x.lo[i]), Math.abs(y.lo[i] - x.hi[i])))), L[2]));
-      case 'select': return pt(i => [Math.min(y.lo[i], z.lo[i]), Math.max(y.hi[i], z.hi[i])], Math.max(L[1], L[2]));
+      case 'mix': return pt(i => { const lo = Math.min(x.lo[i], y.lo[i]), hi = Math.max(x.hi[i], y.hi[i]), inside = z.lo[i] >= 0 && z.hi[i] <= 1, w = inside ? 0 : (hi - lo) * Math.max(-z.lo[i], z.hi[i] - 1); return [lo - w, hi + w]; }, Math.max(L[0], L[1]) * Math.max(1, ...mag(z)) + (() => { const gap = y.hi.map((h, i) => Math.max(Math.abs(h - x.lo[i]), Math.abs(y.lo[i] - x.hi[i]))); return args[2].kind === 'splat' ? times(Math.hypot(...gap), of((args[2] as any).arg(0)).lip) : times(Math.max(...gap), L[2]); })());
+      // where the condition flips the value may jump from one arm to the other, and nothing here proves that the arms meet
+      case 'select': if (L[0]) note?.('jump', v); return pt(i => [Math.min(y.lo[i], z.lo[i]), Math.max(y.hi[i], z.hi[i])], L[0] ? INF : Math.max(L[1], L[2]));
       case 'floor': case 'ceil': case 'trunc': case 'sign': return mono((Math as any)[v.kind], L[0] ? INF : 0);
       case 'fract': return pt(() => [0, 1], L[0] ? INF : 0);
-      case 'vec': return { lo: a.map(q => q.lo[0]), hi: a.map(q => q.hi[0]), lip: a.every((q, i) => args[i].kind === 'swz' && (args[i] as any).arg(0) === (args[0] as any).arg?.(0)) ? of((args[0] as any).arg(0)).lip : Math.hypot(...L) };
-      case 'splat': return { lo: new Array(n).fill(x.lo[0]), hi: new Array(n).fill(x.hi[0]), lip: x.lip };
-      case 'swz': { const ix = [...at.of].map((c: string) => 'xyzw'.indexOf(c)); return { lo: ix.map(i => x.lo[i]), hi: ix.map(i => x.hi[i]), lip: x.lip }; }
+      case 'vec': return { lo: a.map(q => q.lo[0]), hi: a.map(q => q.hi[0]), lip: new Set(args.map(q => (q as any).attrs.of)).size === args.length && a.every((q, i) => args[i].kind === 'swz' && (args[i] as any).arg(0) === (args[0] as any).arg?.(0)) ? of((args[0] as any).arg(0)).lip : Math.hypot(...L) };
+      case 'splat': return { lo: new Array(n).fill(x.lo[0]), hi: new Array(n).fill(x.hi[0]), lip: x.lip * Math.sqrt(n) }; // in length: n components that move together
+      case 'swz': { const ix = [...at.of].map((c: string) => 'xyzw'.indexOf(c)); return { lo: ix.map(i => x.lo[i]), hi: ix.map(i => x.hi[i]), lip: x.lip * Math.sqrt(Math.max(...ix.map(i => ix.filter(j => j === i).length))) }; }
       case 'length': { const m = mag(x), l = x.lo.map((q, i) => (q > 0 ? q : x.hi[i] < 0 ? -x.hi[i] : 0)); return { lo: [Math.hypot(...l)], hi: [Math.hypot(...m)], lip: x.lip }; }
       case 'dot': { let lo = 0, hi = 0; for (let i = 0; i < x.lo.length; i++) { const c = corners(i, (p, q) => p * q); lo += c[0]; hi += c[1]; } return { lo: [lo], hi: [hi], lip: times(Math.hypot(...mag(y)), L[0]) + times(Math.hypot(...mag(x)), L[1]) }; }
       case 'noise': return { lo: [-NOISE_MAX], hi: [NOISE_MAX], lip: NOISE_LIP * L[0] };
       case 'cell': return { lo: [0, 0, 0], hi: [1, 1, 1], lip: L[0] ? INF : 0 };
       case 'bound': return { ...x, lip: Math.min(x.lip, at.lip * L[1]) };
-      case 'lt': case 'le': case 'gt': case 'ge': case 'eq': case 'ne': case 'and': case 'or': case 'not': return { lo: [0], hi: [1], lip: 0 };
+      case 'lt': case 'le': case 'gt': case 'ge': case 'eq': case 'ne': case 'and': case 'or': case 'not': return { lo: [0], hi: [1], lip: Math.max(...L) ? INF : 0 };
     }
     return { lo: new Array(n).fill(-INF), hi: new Array(n).fill(INF), lip: INF };
   };
