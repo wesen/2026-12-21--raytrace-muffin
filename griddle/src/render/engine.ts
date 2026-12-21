@@ -15,6 +15,8 @@ const V = { sub: (a: number[], b: number[]) => a.map((x, i) => x - b[i]), dot: (
 
 export class Engine {
   dev: GPUDevice; w = 0; h = 0; spp = 0; seed = 1; data: SceneData | null = null; asm: Assembled | null = null; run: LiquidRun | null = null;
+  /** how light bent by glass or a mirror is found; settled in load() from what the scene asks for and holds */
+  caustics: 'photons' | 'path' | 'off' = 'off';
   exposure = 1; metered = false; shaderErrors: string[] = []; problems: Problem[] = [];
   cam: { pos: number[]; look: number[] } | null = null; // an orbiting viewer, instead of the scene's own camera
   private pipes = new Map<string, Promise<GPUComputePipeline>>(); private b: Record<string, GPUBuffer> = {}; private out!: GPUTexture; private none: GPUTexture; private atlas: GPUTexture; baking = true; bakeInfo = ''; private smp: GPUSampler;
@@ -55,7 +57,8 @@ export class Engine {
   async load(d: SceneData): Promise<LoadReport> {
     const t0 = performance.now(), a = assemble(d), reused = this.asm?.shader === a.shader;
     const p = plan(d, a);
-    const mapped = d.look.shadows === 'photons' && d.lights.length > 0 && (a.targets.length > 0 || !!a.liquid?.med[3]);
+    const C = d.look.caustics, mapped = (C === 'auto' || C === 'photons') && d.lights.length > 0 && (a.targets.length > 0 || !!a.liquid?.med[3]);
+    this.caustics = mapped ? 'photons' : C === 'path' ? 'path' : 'off';
     [this.trace, this.shoot] = await Promise.all([this.pipeline(a.shader, 'tracer'), mapped ? this.pipeline(a.shader, 'photons', 'photons') : null]);
     this.storage('grid', mapped ? 262144 * 9 * 4 : 16); this.storage('pho', mapped ? 131072 * 48 : 16);
     let simulated: LoadReport['simulated'] = 'none';
@@ -78,12 +81,14 @@ export class Engine {
     if (r.show(want)) { this.group = null; this.restart(); }
     return r.done > want;
   }
+  /** simulate up to t and show it, never handing the GPU more than one frame at a time: a long queue looks like a hang to the driver, which then takes the device away */
+  async reach(t: number, each?: (done: number, total: number) => void): Promise<void> { while (!this.seek(t, 1)) { await this.idle(); each?.(this.run!.done, this.run!.total); } await this.idle(); }
   private uniforms(): void {
     const d = this.data!, a = this.asm!, c = d.camera, L = d.look, u = new Float32Array(56), W = new Uint32Array(u.buffer);
     const pos = this.cam?.pos ?? c.pos, look = this.cam?.look ?? c.look, z = V.norm(V.sub(look, pos)), x = V.norm(V.cross(z, [0, 1, 0])), y = V.cross(x, z);
     const s = Math.max(c.focal * 1.05, V.dot(V.sub(c.focus, pos), z)), image = (c.focal * s) / (s - c.focal);
     u.set([this.w, this.h, this.frame, this.seed, ...pos, c.focal / (2 * c.f), ...x, 0.018 / image, ...y, s, ...z, c.blades], 0);
-    const k = d.sky.power; u.set([...d.sky.top.map(v => v * k), L.bounces, ...d.sky.horizon.map(v => v * k), { path: 0, straight: 1, photons: 2 }[L.shadows], ...d.sky.ground.map(v => v * k), 12 / Math.max(this.exposure, 1e-3)], 20);
+    const k = d.sky.power; u.set([...d.sky.top.map(v => v * k), L.bounces, ...d.sky.horizon.map(v => v * k), { path: 0, off: 1, photons: 2 }[this.caustics], ...d.sky.ground.map(v => v * k), 12 / Math.max(this.exposure, 1e-3)], 20);
     const r = this.run, on = !!r && r.shown >= 0;
     if (r && on) u.set([...r.plan.lo, 1, ...r.hi, r.surfH], 32);
     if (a.liquid) { u.set(a.liquid.med, 40); W.set([a.liquid.matId, a.liquid.slotBase, 0, 0], 44); u[46] = a.liquid.spread; }

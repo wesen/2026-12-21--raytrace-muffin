@@ -51,7 +51,7 @@ function Stages({ s, stage }: { s: Status; stage: Stage }) {
     ['Build the tracer', r.reused ? 'reused' : `${r.ms.toFixed(0)} ms`, `${a.shader.split('\n').length} lines of WGSL${r.reused ? ': only numbers changed' : ''}`],
     ['Sample costly shapes', e.bakeInfo ? 'done' : 'not needed', e.bakeInfo],
     ['Simulate the liquid', e.run ? `${s.simulated} of ${s.frames} frames` : 'no liquid', e.run ? `${e.run.plan.n} particles, ${e.run.plan.dim.join(' × ')} cells of ${(e.run.plan.h * 1000).toFixed(1)} mm, ${e.run.plan.perFrame} steps a frame; ${r.simulated === 'kept' ? 'kept from before' : 'started afresh'}` : ''],
-    ['Trace caustics', e.data!.look.shadows === 'photons' ? '131 072 photons a sample' : 'off', e.data!.look.shadows === 'photons' ? `aimed at ${a.targets.length} things` : 'look({ shadows: "photons" }) turns them on'],
+    ['Trace caustics', e.caustics === 'photons' ? '131 072 photons a sample' : e.caustics === 'path' ? 'by chance' : 'off', e.caustics === 'photons' ? `aimed at ${a.targets.length || 'the liquid'}${a.targets.length ? (a.targets.length > 1 ? ' things' : ' thing') : ''} that bend light` : e.caustics === 'path' ? 'only camera paths that happen to reach a lamp' : 'nothing here bends light, or caustics are "off"'],
     ['Trace the picture', `${s.ms.toFixed(1)} ms a sample`, `${e.w} × ${e.h}, ${s.spp} samples, exposure ${e.exposure.toFixed(2)}`],
   ];
   return <table class="stages"><tbody>{rows.map(([n, v, d]) => <tr><th scope="row">{n}</th><td>{v}</td><td>{d}</td></tr>)}</tbody></table>;

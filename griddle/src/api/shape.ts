@@ -11,7 +11,7 @@ import type { Matter } from './matter.ts';
 export type P3 = [number, number, number];
 export type Box = [P3, P3];
 type Arg = number | number[] | number[][];
-export interface Node { op: string; args: Arg[]; kids: Node[]; fn?: Function; box: Box }
+export interface Node { op: string; args: Arg[]; kids: Node[]; fn?: Function; box: Box; slope?: number }
 
 const grow = (b: Box, d: number): Box => [b[0].map(x => x - d) as P3, b[1].map(x => x + d) as P3];
 const union = (a: Box, b: Box): Box => [a[0].map((x, i) => Math.min(x, b[0][i])) as P3, a[1].map((x, i) => Math.max(x, b[1][i])) as P3];
@@ -67,6 +67,13 @@ export class ShapeImpl {
     return { op: 'place', args: this.rot === I3 ? [this.pos] : [this.pos, ...cols], kids: [this.node], box: worldBox(this.node.box, this.pos, this.rot) };
   }
 
+  /** @internal another shape as this one sees it, so that parts meet where they were placed */
+  _seen(o: Shape): Node {
+    if (this.rot === I3 && this.pos.every(x => x === 0)) return o._part();
+    const T = [0, 1, 2].flatMap(r => [this.rot[r], this.rot[3 + r], this.rot[6 + r]]);
+    return o._with({ pos: applyT(this.rot, o.pos.map((x, i) => x - this.pos[i])), rot: this.rot === I3 ? o.rot : mul3(T, o.rot) })._part();
+  }
+
   // ---- form
   /** move the surface out by a field of heights: p => metres */
   displace(f: Function): Shape {
@@ -75,13 +82,14 @@ export class ShapeImpl {
     if (!Number.isFinite(b.hi[0])) throw new Griddled({ code: 'unbounded', message: 'this displacement has no largest value, so the object has no size', hint: 'a division by something that can be zero is the usual cause', ...callSite() });
     return this._node('displace', [], [this.node], grow(this.node.box, Math.max(0, b.hi[0])), f);
   }
-  /** melt together with another shape over a width k */
-  blend(o: Shape, k: number): Shape { const n = o._part(); return this._node('blend', [metres('the blend width', k)], [this.node, n], grow(union(this.node.box, n.box), k / 4)); }
-  join(o: Shape): Shape { const n = o._part(); return this._node('join', [], [this.node, n], union(this.node.box, n.box)); }
+  /** melt together with another shape over a width k. Both stay where they were placed */
+  blend(o: Shape, k: number): Shape { const n = this._seen(o); return this._node('blend', [metres('the blend width', k)], [this.node, n], grow(union(this.node.box, n.box), k / 4)); }
+  /** one shape made of two */
+  join(o: Shape): Shape { const n = this._seen(o); return this._node('join', [], [this.node, n], union(this.node.box, n.box)); }
   /** take another shape away; k softens the cut's edge */
-  cut(o: Shape, k = 1e-4): Shape { return this._node('carve', [metres('the edge softness', k)], [this.node, o._part()], this.node.box); }
+  cut(o: Shape, k = 1e-4): Shape { return this._node('carve', [metres('the edge softness', k)], [this.node, this._seen(o)], this.node.box); }
   /** keep only what is inside both */
-  keep(o: Shape): Shape { const n = o._part(); return this._node('both', [], [this.node, n], this.node.box); }
+  keep(o: Shape): Shape { const n = this._seen(o); return this._node('both', [], [this.node, n], this.node.box); }
   /** a hollow skin, `thick` metres wide */
   shell(thick: number): Shape { return this._node('shell', [metres('the skin', thick) / 2], [this.node], grow(this.node.box, thick / 2)); }
   /** scale each axis; one number squashes the height */
@@ -89,6 +97,10 @@ export class ShapeImpl {
   stretch(x: number, y = x, z = x): Shape { return this._node('stretch', [[x, y, z], Math.min(x, y, z)], [this.node], this.node.box.map(c => [c[0] * x, c[1] * y, c[2] * z]) as Box); }
   /** bend space before measuring: p => another point. Give the box if the shape grows */
   warp(f: Function, grown = 0): Shape { return this._node('warp', [], [this.node], grow(this.node.box, grown), f); }
+
+  /** a promise about your own field: moving 1 m changes it by at most k. The tracer then takes steps that suit k instead
+   *  of its own careful measurement. Too small a k shows as holes */
+  slope(k: number): Shape { return this._with({ node: { ...this.node, slope: k } }); }
 
   // ---- place
   at(x: number, y = 0, z = 0): Shape { [x, y, z].forEach(v => metres('a position', v, 20)); return this._with({ pos: [x, y, z] }); }
@@ -100,6 +112,9 @@ export class ShapeImpl {
   /** lean over by `a`, towards the compass direction `dir` */
   tilt(a: number, dir = 0): Shape { return this._with({ rot: mul3(rotation([Math.cos(dir), 0, -Math.sin(dir)], a), this.rot) }); }
   /** lower (or raise) until it just touches what is below */
+  /** put it on something: over its middle, moved by dx and dz, and lowered until they touch */
+  on(what: Shape | Group, dx = 0, dz = 0): Shape { const c = what.center, b = this.box; return this._with({ pos: [c[0] + dx, this.pos[1] + what.box[1][1] - b[0][1] + 0.01, c[2] + dz] }).restOn(what); }
+  /** lower it from where it is until it touches */
   restOn(...what: (Shape | Group)[]): Shape { return this.lift(-dropGap([this], solids(what))); }
 
   of(m: Matter): Shape { return this._with({ matter: m }); }
@@ -118,7 +133,7 @@ export class ShapeImpl {
       const make = (grad: boolean) => compile(this.node, grad ? 'sdf' : 'sdf-plain', this.tag || this.node.op, kb => { const d = emitNode(kb, this.node, kb.input('p', 'v3'), []); return grad ? withGradient(kb, d) : [d]; });
       let sdf: Instance;
       try { sdf = make(true); } catch (e) { if (!(e instanceof NoGradient)) throw e; exact = false; sdf = make(false); }
-      const box = grow(this.node.box, 0.005), proved = boundsOf(sdf, box)[0].lip, lip = proved <= 1.3 ? proved : Math.min(proved, Math.max(1, 1.2 * steepest(sdf, box) + 0.05));
+      const box = grow(this.node.box, 0.005), proved = boundsOf(sdf, box)[0].lip, lip = this.node.slope ? this.node.slope : proved <= 1.3 ? proved : Math.min(proved, Math.max(1, 1.2 * steepest(sdf, box) + 0.05));
       c = { sdf, exact: exact && sdf.program.roots.length === 2, lip, proved };
       COMPILED.set(this.node, c);
     }
@@ -155,11 +170,15 @@ export class GroupImpl {
   items: Shape[];
   constructor(items: Shape[]) { this.items = items; }
   /** @internal */ _map(f: (s: Shape) => Shape): Group { return guard(new GroupImpl(this.items.map(f)), 'a group'); }
+  /** put all of it on something, over its middle, moved by dx and dz, and lowered until they touch */
+  on(what: Shape | Group, dx = 0, dz = 0): Group { const c = what.center, b = this.box, m = this.center; return this.at(c[0] + dx - m[0], what.box[1][1] - b[0][1] + 0.01, c[2] + dz - m[2]).restOn(what); }
   restOn(...what: (Shape | Group)[]): Group { const d = dropGap(this.items, solids(what)); return this._map(s => s.lift(-d)); }
   at(x: number, y = 0, z = 0): Group { return this._map(s => s._with({ pos: [s.pos[0] + x, s.pos[1] + y, s.pos[2] + z] })); }
   nudge(dx: number, dz = 0): Group { return this._map(s => s.nudge(dx, dz)); }
   lift(dy: number): Group { return this._map(s => s.lift(dy)); }
   spin(a: number): Group { const r = rotation([0, 1, 0], a); return this._map(s => s._with({ rot: mul3(r, s.rot), pos: apply3(r, s.pos) })); }
+  /** lean all of it over by `a`, towards the compass direction `dir` */
+  tilt(a: number, dir = 0): Group { const r = rotation([Math.cos(dir), 0, -Math.sin(dir)], a); return this._map(s => s._with({ rot: mul3(r, s.rot), pos: apply3(r, s.pos) })); }
   of(m: Matter): Group { return this._map(s => s.of(m)); }
   get box(): Box { return this.items.map(s => s.box).reduce(union); }
   get top(): P3 { const b = this.box, x = this.items.at(-1)!.pos[0], z = this.items.at(-1)!.pos[2]; return [x, heightAt(this.items, x, z) || b[1][1], z]; }
@@ -167,7 +186,14 @@ export class GroupImpl {
   /** @internal */ _solids(): ShapeImpl[] { return this.items; }
 }
 export type Group = GroupImpl;
-export const group = (items: Shape[]): Group => guard(new GroupImpl(items), 'a group');
+/** a smooth line through the points, as more points: for the profile of a lathe */
+export const curve = (points: number[][], steps = 4): number[][] => {
+  const at = (i: number) => points[Math.max(0, Math.min(points.length - 1, i))], out: number[][] = [];
+  for (let i = 0; i < points.length - 1; i++) for (let k = 0; k < steps; k++) { const t = k / steps, [a, b, c, d] = [at(i - 1), at(i), at(i + 1), at(i + 2)]; out.push(b.map((_, j) => 0.5 * (2 * b[j] + (c[j] - a[j]) * t + (2 * a[j] - 5 * b[j] + 4 * c[j] - d[j]) * t * t + (3 * b[j] - a[j] - 3 * c[j] + d[j]) * t ** 3))); }
+  return [...out, points.at(-1)!].map(([r, y]) => [Math.max(0, r), y]);
+};
+/** several shapes, or groups, as one thing */
+export const group = (items: (Shape | Group)[]): Group => guard(new GroupImpl(items.flatMap(s => (s instanceof GroupImpl ? s.items : [s as Shape]))), 'a group');
 const solids = (w: (Shape | Group)[]): ShapeImpl[] => w.flatMap(x => { if (!x || typeof (x as any)._solids !== 'function') throw new Griddled({ code: 'not-solid', message: 'restOn needs something solid that is already in the scene', hint: 'put the thing below first, then use s.<its name>', ...callSite() }); return x._solids(); });
 
 // ---- resting: the smallest vertical gap between the underside of some shapes and the top of others
@@ -204,7 +230,7 @@ function dropGap(items: ShapeImpl[], onto: ShapeImpl[]): number {
     const over = surface(onto, x, z, -1); if (over === -Infinity) continue;
     gap = Math.min(gap, under - over);
   }
-  if (gap === Infinity) throw new Griddled({ code: 'nothing-below', message: 'there is nothing below this to rest on', hint: 'move it over the thing it should rest on first, with at() or nudge()', ...callSite() });
+  if (gap === Infinity) throw new Griddled({ code: 'nothing-below', message: 'there is nothing below this to rest on', hint: 'a.on(b, dx, dz) moves it over b first; or place it above with at() yourself', ...callSite() });
   if (RESTS.size > 5000) RESTS.clear();
   RESTS.set(key, gap);
   return gap;

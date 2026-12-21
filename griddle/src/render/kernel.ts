@@ -525,7 +525,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let j = u32(r.y * R.x + r.x); var c = SRC[j]; let a = alb(j);
     if (first) { let mj = c.xyz / c.w; let v = sqrt(max(AON[j].w / P.spp - lum(mj) * lum(mj), 0.0) / P.spp) / max(lum(a.xyz), 0.02); c = vec4f(mj / max(a.xyz, vec3f(0.02)), v); }
     let dn = max(dot(n0, nrm(j)), 0.0); let dz = abs(a0.w - a.w) / max(a0.w * 0.02 * P.step, 1e-4);
-    let dl = abs(lum(c.xyz) - lum(c0.xyz)) / (P.sigma * (s + c.w) + 1e-4); let da = length(a.xyz - a0.xyz);
+    // a neighbour's own noise is an excuse to differ, but only so far: the edge of a lamp is noisy and must not leak into the calm around it
+    let dl = abs(lum(c.xyz) - lum(c0.xyz)) / (P.sigma * (s + min(c.w, 3.0 * s + 0.3 * lum(c0.xyz))) + 1e-4); let da = length(a.xyz - a0.xyz);
     let w = k[abs(x)] * k[abs(y)] * pow(dn, 48.0) * exp(-dz - dl - da * 6.0);
     sum += w * c.xyz; W += w; S += w * w * c.w * c.w;
   } }

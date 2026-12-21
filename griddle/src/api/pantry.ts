@@ -1,5 +1,17 @@
 // pantry.ts — ready-made matter, food and dishes, written as a scene module: everything here could be in a user's file
-export const PANTRY_SOURCE = `import { asset, shape, matter, fbm, noise, cells, mix, rgb, smoothstep, clamp, length, dot, mm, cm, degC, group, scatter, settlePile } from "griddle";
+export const PANTRY_SOURCE = `import { asset, shape, matter, light, watt, fbm, noise, cells, mix, rgb, smoothstep, clamp, length, dot, mm, cm, degC, group, scatter, settlePile } from "griddle";
+import { specks, stripes } from "griddle/patterns";
+
+// ---------------------------------------------------------------- a place to put things
+export const paper = matter("paper").color("#d9d4ca").rough(0.95);
+/** a table, a window from the left, a soft fill from the right and a camera: everything a small still life needs. studio(s, { of: s.cup }) frames the cup */
+export const studio = (s, { floor = paper, key = 1, fill = 1, from = [0, cm(20), cm(60)], look = [0, cm(3), 0], focus = look, lens = 70, f = 5.6, of = null, turn = 0, up = 0.35, size = 0.6, sky = ["#4a5058", "#8a857e", "#3a3632"], glow = 0.5, warm = 5200 } = {}) => {
+  if (floor) s.put("table", shape.box(cm(200), cm(4), cm(200)).at(0, cm(-2), 0).of(floor));
+  if (key) s.put("key", light.panel(cm(60), cm(45)).kelvin(warm).power(watt(26 * key)).at(cm(-62), cm(66), cm(10)).aim(look).hidden());
+  if (fill) s.put("fill", light.panel(cm(80), cm(60)).kelvin(6500).power(watt(5 * fill)).at(cm(75), cm(45), cm(55)).aim(look).hidden());
+  s.sky({ top: sky[0], horizon: sky[1], ground: sky[2], power: glow });
+  s.camera(c => of ? c.lens(mm(lens), f).frame(of, { turn, up, fill: size }) : c.lens(mm(lens), f).at(...from).look(look).focus(focus));
+};
 
 // ---------------------------------------------------------------- matter
 export const syrup = matter("syrup").clear({ ior: 1.455, tint: "#f0a42a", at: mm(11) }).flow({ density: 1330, viscosity: 0.8 })
@@ -32,8 +44,7 @@ export const marble = matter("marble").color(p => {
 }).rough(0.12);
 export const slate = matter("slate").color(p => mix(rgb("#23262a"), rgb("#3a3e42"), 0.5 + 0.6 * fbm(p, { size: 0.05 }))).rough(0.7).bump(p => mm(0.35) * fbm(p, { size: mm(12) }));
 export const stoneware = matter("stoneware").color(p => {
-  const speck = cells(p, { size: mm(1.4) });
-  return mix(rgb("#ddd6c8"), rgb("#6d5c4b"), speck.x > 0.965 ? 0.8 : 0.08 * noise(p * 45));
+  return mix(mix(rgb("#ddd6c8"), rgb("#d3c9b6"), 0.5 + noise(p * 45)), rgb("#6d5c4b"), 0.75 * Math.max(specks(p, mm(2.6), 0.5), specks(p + 3, mm(1.1), 0.2)));
 }).rough(0.45).coat({ weight: 0.7, rough: 0.12 });
 export const porcelain = matter("porcelain").color("#efece5").rough(0.3).coat({ weight: 1, rough: 0.03 });
 

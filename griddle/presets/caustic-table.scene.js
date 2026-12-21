@@ -11,6 +11,6 @@ export default scene("caustics", s => {
   s.put("prism", shape.prism(3, cm(1.4), cm(5), mm(0.4)).tilt(Math.PI / 2, 0.7).at(cm(1), cm(1.6), cm(6)).of(crystal).restOn(s.table));
   s.put("sun", light.sphere(cm(1.2)).kelvin(4800).power(watt(60)).at(cm(-45), cm(55), cm(-50)).hidden());
   s.sky({ top: "#20242c", horizon: "#1a1a1e", ground: "#101010", power: 0.5 });
-  s.look({ shadows: "photons" });
+ 
   s.camera(c => c.lens(mm(50), 11).at(0, cm(38), cm(42)).look([0, cm(1), 0]).focus([0, 0, 0]));
 });
