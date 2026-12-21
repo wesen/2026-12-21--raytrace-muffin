@@ -53,9 +53,8 @@ export const batter = matter("pancake").color(p => {
 }).rough(0.62).scatter({ depth: mm(2.2), tint: "#fffaf0" }).bump(p => mm(0.2) * fbm(p, { size: mm(2.4), octaves: 3 }) - mm(0.4) * smoothstep(0.25, 0.65, noise(p / mm(1.7))));
 
 /** bend a shape by a sag given as a polynomial over its disc: 15 numbers, in the order settle.ts makes them */
-const bent = (s, c, r) => {
+const bent = (s, c, r, most) => {
   const [a, b0, b1, c0, c1, c2, d0, d1, d2, d3, e0, e1, e2, e3, e4] = c;
-  const most = 1.2 * c.reduce((x, y) => x + Math.abs(y), 0);
   return s.warp(p => {
     const u = clamp(p.x / r, -1.15, 1.15), v = clamp(p.z / r, -1.15, 1.15);
     const w = a + b0 * u + b1 * v + u * (c0 * u + c1 * v) + c2 * v * v + u * u * (d0 * u + d1 * v) + v * v * (d2 * u + d3 * v)

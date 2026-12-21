@@ -13,7 +13,7 @@ import type { Group, Shape, ShapeImpl } from './shape.ts';
 
 export const TERMS: [number, number][] = []; for (let d = 0; d <= 4; d++) for (let i = 0; i <= d; i++) TERMS.push([d - i, i]);
 const N = TERMS.length, NU = 0.3, G = 9.81;
-export interface Soft { density?: number; stiffness?: number; points?: number; on: Shape | Group; bend: (s: Shape, c: number[], r: number) => Shape }
+export interface Soft { density?: number; stiffness?: number; points?: number; on: Shape | Group; bend: (s: Shape, c: number[], r: number, most: number) => Shape }
 export interface Settled { group: Group; report: { weight: number[]; carried: number[]; sag: number[]; steps: number } }
 const pw = (x: number, n: number) => (n <= 0 ? (n === 0 ? 1 : 0) : x ** n);
 
@@ -62,7 +62,9 @@ export function settlePile(items: ShapeImpl[], o: Soft): Settled {
   const carried = new Array(M).fill(0); for (const t of touches) { const g = open(t, q); if (g < 0) carried[t.upper] -= t.k * g; }
   const coef = items.map((_, i) => Array.from(q.subarray(i * N, i * N + N)));
   const sag = coef.map(c => { let lo = Infinity, hi = -Infinity; for (let a = 0; a < 40; a++) { const w = phi(Math.cos(a), Math.sin(a)).reduce((s, y, k) => s + y * c[k], 0); lo = Math.min(lo, w); hi = Math.max(hi, w); } return Math.max(Math.abs(c[0] - lo), Math.abs(hi - c[0])); });
-  return { group: group(items.map((s, i) => o.bend(s, coef[i], disc[i].r))), report: { weight, carried, sag, steps } };
+  // height goes into the position; only what is left bends the shape, so that its box stays tight
+  const most = coef.map(c => { let m = 0; for (let u = -1.15; u <= 1.16; u += 0.1) for (let v = -1.15; v <= 1.16; v += 0.1) if (u * u + v * v < 1.33) m = Math.max(m, Math.abs(phi(u, v).reduce((s, y, k) => s + (k ? y * c[k] : 0), 0))); return m; });
+  return { group: group(items.map((s, i) => o.bend(s.lift(coef[i][0]), [0, ...coef[i].slice(1)], disc[i].r, 1.05 * most[i]))), report: { weight, carried, sag, steps } };
 }
 /** Cholesky, in place */
 function solve(H: Float64Array, g: Float64Array, n: number): Float64Array {

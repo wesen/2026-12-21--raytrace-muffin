@@ -34,11 +34,15 @@ export interface Assembled {
   slots: Float32Array; objects: ArrayBuffer; lights: Float32Array; nObjects: number; nLights: number;
   /** spheres around everything that can throw a caustic: photons are aimed at these */
   targets: number[][];
+  /** shapes worth sampling into a texture: which object to ask, over which box, for whom */
+  bakes: { object: number; box: number[][]; users: number[]; key: string }[];
   programs: { kind: 'shape' | 'matter'; name: string; instance: Instance; users: string[] }[];
   liquid: { matId: number; slotBase: number; med: number[]; spread: number } | null;
   problems: Problem[];
   obstacles: ShapeImpl[];
 }
+/** noise dominates the cost of a distance; plain solids are cheaper to compute than to look up */
+const worthBaking = (p: Program): boolean => p.stats.kept > 60 && /\bnoise/.test(p.after);
 const GREY = matter('grey').color('#b8b4ac').rough(0.6);
 const lumOK = (x: number[]) => Math.max(...x) <= 1.0001;
 
@@ -55,7 +59,8 @@ export function assemble(d: SceneData): Assembled {
   };
   const n = Math.min(d.solids.length, MAX_OBJECTS), targets: number[][] = [];
   if (d.solids.length > MAX_OBJECTS) problems.push({ code: 'too-many', severity: 'warning', message: `${d.solids.length} solids: only the first ${MAX_OBJECTS} are drawn` });
-  const buf = new ArrayBuffer(Math.max(1, n) * 128), F = new Float32Array(buf), W = new Uint32Array(buf);
+  const buf = new ArrayBuffer(Math.max(1, n) * 160), F = new Float32Array(buf), W = new Uint32Array(buf);
+  const bakes = new Map<string, Assembled['bakes'][number]>();
   const slotCache = new Map<string, { k: number; base: number }>();
   const matBy = new Map<MatterImpl, { inst: Instance; k: number; base: number; med: number[]; clear: boolean }>();
   const matOf = (m: MatterImpl, user: string) => {
@@ -72,7 +77,8 @@ export function assemble(d: SceneData): Assembled {
   for (let i = 0; i < n; i++) {
     const s = d.solids[i], c = s._compiled(), sk = c.sdf.program.id + Array.from(c.sdf.data).join();
     let su = slotCache.get(sk); if (!su) { su = use('shape', c.sdf, s.tag); slotCache.set(sk, su); } else programs.get('shape' + c.sdf.program.id)?.users.push(s.tag);
-    const m = matOf(s.matter ?? GREY, s.tag), b = s.box, o = i * 32, R = s.rot, pad = 1e-4;
+    if (worthBaking(c.sdf.program)) { const e = bakes.get(sk); if (e) e.users.push(i); else bakes.set(sk, { object: i, box: s.node.box.map((q, k) => q.map(v => v + (k ? 2e-3 : -2e-3))), users: [i], key: hash(sk) }); }
+    const m = matOf(s.matter ?? GREY, s.tag), b = s.box, o = i * 40, R = s.rot, pad = 1e-4;
     if (!Number.isFinite(c.lip) || c.lip > 6) problems.push({ code: 'steep', severity: 'warning', message: `${s.tag}: its surface can move ${Number.isFinite(c.lip) ? `${c.lip.toFixed(1)} times as fast as the point` : 'arbitrarily fast'}, so thin parts may be missed`, hint: 'lower the height or enlarge the size of the displacement' });
     for (let r = 0; r < 3; r++) F.set([R[r], R[3 + r], R[6 + r], s.pos[r]], o + r * 4);
     F.set([b[0][0] - pad, b[0][1] - pad, b[0][2] - pad, 1 / Math.min(6, Math.max(1, c.lip))], o + 12);
@@ -116,12 +122,13 @@ export function assemble(d: SceneData): Assembled {
 @group(0) @binding(6) var<storage, read_write> AON: array<vec4f>;
 @group(0) @binding(7) var liqTex: texture_3d<f32>;
 @group(0) @binding(8) var liqSmp: sampler;
+@group(0) @binding(11) var atlas: texture_3d<f32>;
 @group(0) @binding(9) var<storage, read_write> GRID: array<atomic<u32>>;
 @group(0) @binding(10) var<storage, read_write> PHO: array<vec4f>;
 ` + field + pick('sdfG', 'p: vec3f, o: u32', 'grad_ID(p, o)', 'vec3f', 'vec3f(0.0, 1.0, 0.0)', S)
     + M.map(e => matText(e.p, e.k)).join('') + `fn noMat() -> Mat { var m: Mat; return m; }\n` + pick('matAt', 'p: vec3f, n: vec3f, age: f32, o: u32', 'mat_ID(p, n, age, o)', 'Mat', 'noMat()', M)
     + `fn roughOf(i: i32) -> f32 { if (i == 1000) { return 0.0; } return bitcast<f32>(OBJ[i].fl.y); }\n` + FIELD + TRACER;
-  return { field, shader, key: hash(shader), slots: new Float32Array(slots.length ? slots : [0]), objects: buf, lights: L, nObjects: n, nLights: d.lights.length, targets, programs: [...programs.values()], liquid, problems, obstacles: d.solids.slice(0, n) };
+  return { field, shader, key: hash(shader), slots: new Float32Array(slots.length ? slots : [0]), objects: buf, lights: L, nObjects: n, nLights: d.lights.length, targets, bakes: [...bakes.values()], programs: [...programs.values()], liquid, problems, obstacles: d.solids.slice(0, n) };
 }
 import { parseColor } from '../lang/builtins.ts';
 const colorOf = (c: unknown): number[] => (typeof c === 'string' ? parseColor(c) : Array.isArray(c) ? c : [1, 1, 1]);

@@ -9,7 +9,7 @@
 //      the surface, it cannot leave, and one evaluation settles it.
 
 export const STRUCTS = /* wgsl */ `
-struct Obj { r0: vec4f, r1: vec4f, r2: vec4f, lo: vec4f, hi: vec4f, med: vec4f, ix: vec4u, fl: vec4u, }
+struct Obj { r0: vec4f, r1: vec4f, r2: vec4f, lo: vec4f, hi: vec4f, med: vec4f, ix: vec4u, fl: vec4u, bk: vec4f, bl: vec4f, }
 struct Light { a: vec4f, b: vec4f, c: vec4f, n: vec4f, L: vec4f, }
 struct Mat { color: vec3f, rough: f32, metal: f32, ior: f32, coat: f32, coatRough: f32, sheen: vec3f, film: f32, glow: vec3f, depth: f32, inside: vec3f, clear: f32, sigma: vec3f, bumpg: vec3f, }
 struct Uni {
@@ -44,6 +44,19 @@ const WHITE = (() => {
   return `const WHITE = vec3f(${s.map(q => q.toFixed(6)).join(', ')});\n`;
 })();
 export const TRACER = PI + WHITE + /* wgsl */ `
+// ---------------------------------------------------------------- baked shapes
+// A shape that costs a lot is sampled into a 3D texture when the scene loads (see bake.ts). Reading that is one fetch. It
+// is a little wrong, by at most ob.bk.w, so it decides only where the surface is farther away than twice that; in the thin
+// skin that remains, the shape itself is asked. ob.bk: corner in the shape's space, error; ob.bl: size of a voxel, voxels; ob.fl.zw: slab and channel.
+fn baked(ob: Obj, q: vec3f) -> f32 {
+  let n = vec3f(textureDimensions(atlas)); let c = clamp((q - ob.bk.xyz) / ob.bl.x, vec3f(0.5), ob.bl.yzw - 0.5);
+  return textureSampleLevel(atlas, liqSmp, (c.xzy + vec3f(0.0, 0.0, bitcast<f32>(ob.fl.z))) / n, 0.0)[ob.fl.w];
+}
+/** distance in the shape's own space, by the cheapest way that is good enough here */
+fn near(ob: Obj, q: vec3f) -> f32 {
+  if (ob.bk.w > 0.0) { let c = baked(ob, q); if (abs(c) > 2.0 * ob.bk.w) { return c - sign(c) * ob.bk.w; } }
+  return sdfD(ob.ix.x, q, ob.ix.y);
+}
 var<private> rs: u32;
 fn rnd() -> f32 { rs = rs * 747796405u + 2891336453u; let w = ((rs >> ((rs >> 28u) + 4u)) ^ rs) * 277803737u; return f32(((w >> 22u) ^ w) >> 8u) / 16777216.0; }
 fn rnd2() -> vec2f { let a = rnd(); return vec2f(a, rnd()); }
@@ -90,7 +103,7 @@ fn march(ob: Obj, ro: vec3f, rd: vec3f, t0: f32, t1: f32) -> f32 {
   var a = 0.0; var b = 0.0; var fa = 0.0; var fb = 0.0;
   for (var i = 0; i < 224; i++) {
     // the only call to the shapes in here: a GPU compiler copies all of them into each place that asks for a distance
-    let e = sdfD(ob.ix.x, o + v * t, ob.ix.y);
+    let e = near(ob, o + v * t);
     if (phase >= 2) {
       if (e * side < 0.0) { b = t; fb = e; } else { a = t; fa = e; }
       if (phase == 3) { return a; } phase = 3; t = a + (b - a) * abs(fa) / max(abs(fa) + abs(fb), 1e-12); continue;
@@ -130,7 +143,7 @@ fn normalAt(obj: i32, p: vec3f) -> vec3f {
 fn mediumAt(p: vec3f) -> i32 {
   for (var i = 0u; i < U.count.x; i++) {
     let ob = OBJ[i]; if ((ob.fl.x & 1u) == 0u || any(p < ob.lo.xyz) || any(p > ob.hi.xyz)) { continue; }
-    if (sdfD(ob.ix.x, toLocal(ob, p), ob.ix.y) < 0.0) { return i32(i); }
+    if (near(ob, toLocal(ob, p)) < 0.0) { return i32(i); }
   }
   if (U.liqLo.w > 0.5 && all(p > U.liqLo.xyz + U.liqHi.w) && all(p < U.liqHi.xyz - U.liqHi.w)) { if (liqAt(p).x < 0.0) { return LIQ; } }
   return -1;
@@ -287,7 +300,7 @@ fn walk(i: i32, p0: vec3f, n0: vec3f, mfp: f32, tint: vec3f) -> Walk {
   let A = clamp(tint, vec3f(0.0), vec3f(0.98)); let q = 4.09712 + 4.20863 * A - sqrt(9.59217 + 41.6808 * A + 17.7126 * A * A); let alb = 1.0 - q * q;
   var p = toLocal(ob, p0 - n0 * 2.0 * EPS); var d = dirLocal(ob, cosine(-n0, rnd2())); var beta = vec3f(1.0); var left = -log(1.0 - rnd()) * mfp; var hits = 0;
   for (var k = 0; k < 420; k++) {
-    let sd = sdfD(ob.ix.x, p, ob.ix.y);
+    let sd = near(ob, p);
     if (sd >= 0.0) { if (k == 0) { p -= dirLocal(ob, n0) * EPS * 2.0; continue; } let w = dirWorld(ob, p) + vec3f(ob.r0.w, ob.r1.w, ob.r2.w); return Walk(w, normalAt(i, w), beta, true); }
     let r = max(-sd * ob.lo.w, EPS);
     if (left >= r) { p += d * r; left -= r; continue; }
@@ -406,7 +419,9 @@ fn radiance(ro0: vec3f, rd0: vec3f) -> Sample {
     if (b >= i32(U.skyT.w)) { break; }
 
     var B = basis(n); let wo = -rd * B; let l = lobes(M, max(wo.z, 0.0)); if (wo.z <= 0.0) { break; }
-    var at = p; let through = M.depth > 0.0 && h.obj != LIQ; var tone = vec3f(1.0); var inside = false;
+    var at = p; // light wanders inside only where the camera can see it do so; later bounces get a matt surface of the same colour
+    if (b > 0 && M.depth > 0.0) { M.color *= 0.5 + 0.5 * M.inside; M.depth = 0.0; }
+    let through = M.depth > 0.0 && h.obj != LIQ; var tone = vec3f(1.0); var inside = false;
     let bounce = clamp(l.Fc + (1.0 - l.Fc) * lum(l.F), 1e-3, 1.0); if (through) { inside = rnd() > bounce; if (!inside) { beta /= bounce; } }
     if (inside) {
       // into the body: come out somewhere else as soft light, tinted by the skin on the way in and on the way out
