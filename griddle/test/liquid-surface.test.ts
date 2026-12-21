@@ -42,6 +42,14 @@ for (const T of [0.25, 0.5, 1]) test(`a film ${T} cells thick on a floor is that
   assert.equal(holes, 0); assert.ok(Math.abs(r.mean - T) < 0.1, `${r.mean}`); assert.ok(r.rough < 0.08);
   for (let z = 6; z < 26; z += 0.37) for (let x = 25; x < 30; x += 0.37) assert.ok(d(x, 8, z) > 0, `a skin on the dry floor at ${x}, ${z}`); s.destroy();
 });
+test('a sheet that hangs under a cell away from a solid is drawn on it, as thick as it is; one further away stays where it is', async t => {
+  for (const [off, on] of [[0.4, true], [0.8, true], [3, false]] as const) {
+    const y = 8 + off, q = settled(16 * 24 * 0.5 * 8, [4, y, 4], [20, y + 0.5, 28], p => p[0] > 4 && p[0] < 20 && p[1] >= y && p[1] <= y + 0.5 && p[2] > 4 && p[2] < 28), s = await Surface.create(dev, DIM, 0.002, q.length, pipe, { solid: floor(8) }); s.build(frameOf(q));
+    const d = await reader(s), up: number[] = []; let under = 0, n = 0; for (let x = 8; x < 16; x += 0.31) for (let z = 8; z < 24; z += 0.31) { n++; const h = hit(k => d(x, 14 - k, z), 5.95); assert.ok(h !== null, `a hole at ${x}, ${z}`); up.push(6 - h!); under += +(d(x, 8.1, z) > 0); }
+    const r = stats(up); t.diagnostic(`${off} cells away: its top is ${r.mean.toFixed(3)} cells up, rough ${r.rough.toFixed(3)}, with air under ${((100 * under) / n).toFixed(0)}% of it`);
+    if (on) { assert.equal(under, 0); assert.ok(Math.abs(r.mean - 0.5) < 0.1, `${r.mean}`); assert.ok(r.rough < 0.1); } else { assert.equal(under, n); assert.ok(r.mean > 3.25 && r.mean < 4, `${r.mean}`); } s.destroy();
+  }
+});
 test('a sheet and a thin thread in the air have no holes', async t => {
   for (const [what, n, lo, hi, inside, rays] of [
     ['sheet of 0.5 cells', 24 * 24 * 4, [4, 11.75, 4], [28, 12.25, 28], (p: number[]) => Math.abs(p[1] - 12) <= 0.25 && Math.abs(p[0] - 16) < 12 && Math.abs(p[2] - 16) < 12, Array.from({ length: 4000 }, (_, i) => [8 + (i % 63) * 0.25, 8 + Math.floor(i / 63) * 0.25])],

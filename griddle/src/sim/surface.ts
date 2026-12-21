@@ -15,7 +15,7 @@ import type { MakePipe } from './run.ts';
 import type { SimGiven } from '../sweep/run.ts';
 
 const FAR = 7, ROW = 256, ONE = 2 ** 20;
-export const TUNE = { /** spacing of the grid that neighbourhoods are summed on, in solver cells: they reach three times as far */ near: Math.SQRT2, /** least radius of a kernel, in texels */ narrow: 1.9, /** limits how long an ellipsoid gets */ ridge: 0.06, /** how full a particle must find its place */ least: 0.7, /** a film thinner than this many cells ends */ edge: 0.12, /** loose liquid may count for this many times its volume */ loose: 4 };
+export const TUNE = { /** spacing of the grid that neighbourhoods are summed on, in solver cells: they reach three times as far */ near: Math.SQRT2, /** least radius of a kernel, in texels */ narrow: 1.9, /** limits how long an ellipsoid gets */ ridge: 0.06, /** how full a particle must find its place */ least: 0.7, /** a film thinner than this many cells ends */ edge: 0.12, /** loose liquid may count for this many times its volume */ loose: 4, /** a thin sheet that lies along a solid at most this many cells away from it is drawn on it */ cling: 1.25 };
 const f = (x: number) => { const s = String(x); return /[.e]/.test(s) ? s : `${s}.0`; };
 type T = typeof TUNE;
 const HEAD = /* wgsl */ `struct SurfU { dim: vec3u, n: u32, ldim: vec3u, step: u32, fine: f32, h: f32, a: f32, b: f32, }
@@ -84,10 +84,22 @@ const particles = (t: T, R: number, dense: boolean): Record<string, string> => (
   // in a thin sheet or thread the particle moves to its middle, across it only: g times the inverse is 1 across and small along
   let thin = 1.0 - smoothstep(0.05, 0.11, least); let to = vec3f(A.x * mean.x + X.x * mean.y + X.y * mean.z, X.x * mean.x + A.y * mean.y + X.z * mean.z, X.y * mean.x + X.z * mean.y + A.z * mean.z) * ${f(R * R)};
   let vol = A.x * (A.y * A.z - X.z * X.z) - X.x * (X.x * A.z - X.z * X.y) + X.y * (X.x * X.z - A.y * X.y);
-  SHAPE[id.x * 3u] = vec4f(p.xyz + to * thin * 0.9, ${f((0.125 * 105) / (32 * Math.PI))} * gaps * wide * sqrt(wide) * sqrt(max(vol, 0.0))); SHAPE[id.x * 3u + 1u] = vec4f(A * wide, 0.0); SHAPE[id.x * 3u + 2u] = vec4f(X * wide, min(p.w, 60.0));
-${dense ? '' : `  let ext = ${f(R)} * sqrt(D / (g * wide)); let at = p.xyz + to * thin * 0.9; let b0 = vec3i(max((at - ext) * U.fine - 0.5, vec3f(0.0))) / 4; let b1 = min(vec3i(max((at + ext) * U.fine + 0.5, vec3f(0.0))) / 4, vec3i((U.dim + 3u) / 4u) - 1);
+  SHAPE[id.x * 3u] = vec4f(p.xyz + to * thin * 0.9, ${f((0.125 * 105) / (32 * Math.PI))} * gaps * wide * sqrt(wide) * sqrt(max(vol, 0.0))); SHAPE[id.x * 3u + 1u] = vec4f(A * wide, least); SHAPE[id.x * 3u + 2u] = vec4f(X * wide, min(p.w, 60.0));
+${dense ? '' : `  let ext = ${f(R)} * sqrt(D / (g * wide)) + thin * ${f(t.cling)}; let at = p.xyz + to * thin * 0.9; let b0 = vec3i(max((at - ext) * U.fine - 0.5, vec3f(0.0))) / 4; let b1 = min(vec3i(max((at + ext) * U.fine + 0.5, vec3f(0.0))) / 4, vec3i((U.dim + 3u) / 4u) - 1);
   for (var c = b0.z; c <= b1.z; c++) { for (var b = b0.y; b <= b1.y; b++) { for (var a = b0.x; a <= b1.x; a++) { mark(vec3i(a, b, c)); } } }
 `}}`,
+  // The grid keeps liquid that runs down a wall up to a cell away from it, and nothing in the solver pulls it closer. So a thin
+  // sheet that lies along a solid moves over by the empty distance between them
+  cling: `${HEAD}@group(0) @binding(1) var<storage, read_write> SHAPE: array<vec4f>;
+@group(0) @binding(3) var<storage, read> SOLID: array<f32>;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= U.n) { return; } let s = SHAPE[id.x * 3u]; if (s.w <= 0.0) { return; } let s1 = SHAPE[id.x * 3u + 1u]; let thin = 1.0 - smoothstep(0.05, 0.11, s1.w); if (thin <= 0.0) { return; } let o2 = SHAPE[id.x * 3u + 2u].xyz;
+  let x = clamp(s.xyz * U.fine - 0.5, vec3f(0.0), vec3f(U.dim) - 2.001); let b = vec3u(x); let t = x - vec3f(b); var wall = 0.0; var up = vec3f(0.0);
+  for (var i = 0u; i < 8u; i++) { let o = vec3u(i & 1u, (i >> 1u) & 1u, i >> 2u); let d = SOLID[cellIx(b + o)]; let w = mix(1.0 - t, t, vec3f(o)); let e = vec3f(o) * 2.0 - 1.0; wall += w.x * w.y * w.z * d; up += d * vec3f(e.x * w.y * w.z, w.x * e.y * w.z, w.x * w.y * e.z); }
+  let n = up / max(length(up), 1e-6); let gap = wall - sqrt(3.0 * s1.w); if (gap <= 0.0) { return; }
+  let flat = smoothstep(0.5, 0.9, (dot(n * n, s1.xyz) + 2.0 * dot(n.xxy * n.yzz, o2)) * ${f(R * R)});
+  SHAPE[id.x * 3u] = vec4f(s.xyz - n * min(gap * (1.0 - smoothstep(${f(t.cling * 0.8)}, ${f(t.cling * 1.4)}, gap)), ${f(t.cling)}) * thin * flat, s.w);
+}`,
   splat: SPLAT('s0.w'), more: SPLAT('s0.w * s1.w'),
   // how full does each particle find the middle of its kernel, solids included? If too little, it will count for more
   sense: `${HEAD}${SHARE}@group(0) @binding(1) var<storage, read_write> SHAPE: array<vec4f>;
@@ -196,9 +208,9 @@ export class Surface {
       enc.copyBufferToBuffer(b.LIST, 0, b.OLD, 0, b.OLD.size); enc.copyBufferToBuffer(b.COUNT, 0, b.OLDCOUNT, 0, 16); enc.copyBufferToBuffer(b.ARGS, 0, b.OLDARGS, 0, 16); this.dev.queue.writeBuffer(b.E, 0, new Uint32Array([++this.epoch]));
       run('reset', [u, [1, b.D0], [2, b.D1], [3, this.view], [10, b.OLD], [11, b.OLDCOUNT]], c => c.dispatchWorkgroupsIndirect(b.OLDARGS, 0)); run('begin', [[1, b.COUNT], [2, b.HOMES]], c => c.dispatchWorkgroups(1));
     }
-    all('moments', [[1, frame], [2, b.M]]); all('shape', [[1, frame], [2, b.M], [3, b.SHAPE], ...marks]); size(b.COUNT, b.ARGS); all('splat', [[1, b.SHAPE], [2, b.A]]);
+    all('moments', [[1, frame], [2, b.M]]); all('shape', [[1, frame], [2, b.M], [3, b.SHAPE], ...marks]); size(b.COUNT, b.ARGS);
     over('solid', [u, [1, b.KNOWN], [2, b.SOLID], ...(['S', 'OBJ'].flatMap((k, i) => (this.solid.buffers[k] ? [[14 + i, this.solid.buffers[k]]] : [])) as [number, Res][])]);
-    all('sense', [[1, b.SHAPE], [2, b.A], [3, b.SOLID]]); all('more', [[1, b.SHAPE], [2, b.A]]);
+    all('cling', [[1, b.SHAPE], [3, b.SOLID]]); all('splat', [[1, b.SHAPE], [2, b.A]]); all('sense', [[1, b.SHAPE], [2, b.A], [3, b.SOLID]]); all('more', [[1, b.SHAPE], [2, b.A]]);
     over('field', [u, [1, b.A], [2, b.SOLID], [3, b.D0], ...(this.dense ? [] : [[12, b.E], [4, b.SEEN], [5, b.HOME], [6, b.HOMES]] as [number, Res][])]);
     if (!this.dense) { size(b.HOMES, b.HARGS); run('near', [u, ...marks, [1, b.HOME], [2, b.HOMES]], c => c.dispatchWorkgroupsIndirect(b.HARGS, 0)); size(b.COUNT, b.ARGS); }
     over('spread x', [u, [1, b.D0], [2, b.D1]]); over('spread y', [u, [1, b.D1], [2, b.D0]]); over('spread z', [u, [1, b.D0], [2, b.D1]]);
