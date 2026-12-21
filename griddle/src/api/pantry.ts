@@ -1,0 +1,114 @@
+// pantry.ts — ready-made matter, food and dishes, written as a scene module: everything here could be in a user's file
+export const PANTRY_SOURCE = `import { asset, shape, matter, fbm, noise, cells, mix, rgb, smoothstep, clamp, length, dot, mm, cm, degC, group, scatter } from "griddle";
+
+// ---------------------------------------------------------------- matter
+export const syrup = matter("syrup").clear({ ior: 1.455, tint: "#f0a42a", at: mm(11) }).flow({ density: 1330, viscosity: 0.8 })
+  .doc({ about: "Pancake syrup at 35 °C." });
+export const honey = matter("honey").clear({ ior: 1.49, tint: "#f2b233", at: mm(6) }).flow({ density: 1420, viscosity: 6 }).doc({ about: "Runny honey: seven times as thick as syrup." });
+export const water = matter("water").clear({ ior: 1.333, tint: "#dff3f4", at: cm(12) }).flow({ density: 1000, viscosity: 0.001 }).doc({ about: "Clean water." });
+export const chocolate = matter("chocolate sauce").color("#2c1109").rough(0.22).coat({ weight: 0.6, rough: 0.12 }).flow({ density: 1250, viscosity: 3 }).doc({ about: "Melted chocolate: opaque, glossy, slow." });
+export const caramel = matter("caramel").clear({ ior: 1.47, tint: "#c8641a", at: mm(3) }).flow({ density: 1380, viscosity: 2.5 }).doc({ about: "Warm caramel sauce." });
+export const cream = matter("cream").color("#fbf6ea").rough(0.35).scatter({ depth: mm(1.2), tint: "#fdf6e6" }).flow({ density: 1010, viscosity: 0.35 }).doc({ about: "Pouring cream." });
+export const berrySauce = matter("berry sauce").clear({ ior: 1.42, tint: "#b01030", at: mm(1.5) }).flow({ density: 1200, viscosity: 1.4 }).doc({ about: "Raspberry coulis." });
+export const oil = matter("olive oil").clear({ ior: 1.47, tint: "#d8c63a", at: mm(14) }).flow({ density: 915, viscosity: 0.08 }).doc({ about: "Olive oil." });
+
+export const glass = matter("glass").clear({ ior: 1.5, tint: "#eaf6f2", at: cm(6) });
+export const steel = matter("steel").color("#c9c6c0").metal().rough(0.22);
+export const copper = matter("copper").color("#e8a27c").metal().rough(0.2);
+export const gold = matter("gold").color("#ffd27a").metal().rough(0.18);
+export const linen = matter("linen").color(p => {
+  const weave = Math.sin(p.x * 2200) * Math.sin(p.z * 2200);
+  return mix(rgb("#cfc6b4"), rgb("#e4ddcf"), 0.5 + 0.35 * weave + 0.4 * noise(p * 60));
+}).rough(0.95).sheen({ weight: 0.25 });
+export const walnut = matter("walnut").color(p => {
+  const q = [p.x * 1.2, p.y, p.z * 9];
+  const ring = Math.sin(26 * (q.z + 0.35 * fbm(q, { size: 0.35, octaves: 3 })));
+  const pore = smoothstep(0.35, 0.7, noise([p.x * 40, 0, p.z * 900]));
+  return mix(mix(rgb("#4a2c1a"), rgb("#6d452a"), 0.5 + 0.5 * ring), rgb("#2b180d"), pore * 0.6);
+}).rough(p => 0.42 + 0.15 * noise(p * 80));
+export const marble = matter("marble").color(p => {
+  const v = Math.abs(fbm(p + 0.06 * fbm(p, { size: 0.12 }), { size: 0.22, octaves: 5 }));
+  return mix(rgb("#8b9096"), rgb("#f1efeb"), smoothstep(0.0, 0.12, v));
+}).rough(0.12);
+export const slate = matter("slate").color(p => mix(rgb("#23262a"), rgb("#3a3e42"), 0.5 + 0.6 * fbm(p, { size: 0.05 }))).rough(0.7).bump(p => mm(0.35) * fbm(p, { size: mm(12) }));
+export const stoneware = matter("stoneware").color(p => {
+  const speck = cells(p, { size: mm(1.4) });
+  return mix(rgb("#ddd6c8"), rgb("#6d5c4b"), speck.x > 0.965 ? 0.8 : 0.08 * noise(p * 45));
+}).rough(0.45).coat({ weight: 0.7, rough: 0.12 });
+export const porcelain = matter("porcelain").color("#efece5").rough(0.3).coat({ weight: 1, rough: 0.03 });
+
+// ---------------------------------------------------------------- food
+export const batter = matter("pancake").color(p => {
+  // the faces met the griddle and browned, unevenly and with a paler ring; the side stayed soft and pale
+  const face = smoothstep(0.35, 0.85, Math.abs(p.n.y));
+  const r = length(p.xz);
+  const blotch = 0.5 + 0.75 * fbm(p, { size: mm(26), octaves: 4 }) + 0.35 * noise(p / mm(5));
+  const edge = smoothstep(mm(52), mm(70), r);
+  const brown = clamp(face * (0.55 + 0.55 * blotch) - 0.28 * edge * face, 0, 1);
+  const pale = mix(rgb("#f3d79a"), rgb("#e9bd6e"), 0.5 + 0.5 * noise(p / mm(7)));
+  return mix(pale, mix(rgb("#c47a2c"), rgb("#8a4415"), smoothstep(0.55, 1.05, brown)), smoothstep(0.08, 0.6, brown));
+}).rough(0.62).scatter({ depth: mm(1.3), tint: "#fbe9c0" }).bump(p => mm(0.16) * fbm(p, { size: mm(3), octaves: 3 }));
+
+export const pancake = asset("pancake", ({ radius, thick, seed }) => shape
+  .cylinder(radius, thick, thick * 0.46)
+  .displace(p => mm(1.5) * fbm(p, { size: mm(34), octaves: 3, seed }))
+  .of(batter), { radius: mm(70), thick: mm(13), seed: 0 });
+
+export const butterMatter = matter("butter").color("#f6dc83").rough(0.32).scatter({ depth: mm(2.2), tint: "#fdf0b4" }).coat({ weight: 0.35, rough: 0.2 });
+export const butter = asset("butter", ({ w, h, d }) => shape.box(w, h, d, mm(3)).displace(p => mm(0.5) * noise(p / mm(9))).of(butterMatter), { w: mm(30), h: mm(10), d: mm(26) });
+
+export const blueberrySkin = matter("blueberry").color(p => {
+  const bloom = clamp(0.35 + 0.9 * fbm(p, { size: mm(6) }), 0, 1);
+  return mix(rgb("#141a38"), rgb("#6f7fb0"), bloom * 0.75);
+}).rough(p => 0.4 + 0.25 * noise(p / mm(4))).sheen({ color: "#a9b8e6", weight: 0.35 });
+export const blueberry = asset("blueberry", ({ r }) => {
+  const star = shape.prism(5, r * 0.46, r * 0.5, r * 0.06).at(0, r * 0.86, 0);
+  return shape.sphere(r).squash(0.9).blend(star, r * 0.22)
+    .cut(shape.sphere(r * 0.27).at(0, r * 1.12, 0), r * 0.1)
+    .of(blueberrySkin);
+}, { r: mm(7) });
+
+export const raspberryFlesh = matter("raspberry").color("#c21f3f").rough(0.3).scatter({ depth: mm(1.6), tint: "#ff6a78" }).coat({ weight: 0.5, rough: 0.15 });
+export const raspberry = asset("raspberry", ({ r }) => shape.field(p => {
+  // drupelets: the nearest of a ring of beads, ring by ring, melted together
+  let d = length([p.x, p.y * 0.86, p.z]) - r * 0.72;
+  const a = Math.atan2(p.z, p.x);
+  for (let i = 0; i < 6; i++) {
+    const t = -0.75 + i * 0.36, n = 6 + Math.round(4 * Math.cos(t)) , R = r * 0.78 * Math.cos(t * 1.05);
+    const s = Math.PI * 2 / n, off = i % 2 * 0.5, k = (Math.floor(a / s - off + 0.5) + off) * s;
+    const e = length(p - [R * Math.cos(k), r * 0.95 * Math.sin(t * 1.1), R * Math.sin(k)]) - r * 0.27;
+    const h = Math.max(r * 0.09 - Math.abs(d - e), 0) / (r * 0.09);
+    d = Math.min(d, e) - h * h * r * 0.0225;
+  }
+  return d * 0.8;
+}, r * 2.6).of(raspberryFlesh), { r: mm(9) });
+
+export const strawberryFlesh = matter("strawberry").color(p => {
+  const top = smoothstep(mm(6), mm(13), p.y);
+  return mix(rgb("#c8141c"), rgb("#f3c9b4"), top * 0.8);
+}).rough(0.28).scatter({ depth: mm(1.4), tint: "#ff7a6a" }).coat({ weight: 0.6, rough: 0.12 });
+
+export const mint = matter("mint").color(p => mix(rgb("#2f7a35"), rgb("#7fbf57"), smoothstep(mm(0.2), mm(1), Math.abs(p.z)))).rough(0.45).sheen({ color: "#d8ffc8", weight: 0.2 });
+export const leaf = asset("leaf", ({ l }) => shape.field(p => {
+  const u = clamp(p.x / l + 0.5, 0, 1), wide = l * 0.27 * Math.sin(Math.PI * Math.pow(u, 0.8)) + mm(0.3);
+  const bend = p.y - l * 0.35 * (u - 0.5) * (u - 0.5) - 0.35 * Math.abs(p.z) + mm(0.35) * Math.sin(Math.abs(p.z) * 900 - u * 40);
+  return 0.6 * Math.max(Math.abs(bend) - mm(0.45), Math.abs(p.z) - wide, Math.abs(p.x) - l / 2);
+}, l * 1.05, l * 0.7, l * 0.75).of(mint), { l: mm(26) });
+
+export const crumbMatter = matter("crumb").color("#c98a3f").rough(0.8).scatter({ depth: mm(0.8), tint: "#f6d79a" });
+export const crumb = asset("crumb", ({ r, seed }) => shape.sphere(r).displace(p => r * 0.35 * noise(p / (r * 0.8) + seed)).of(crumbMatter), { r: mm(1.4), seed: 0 });
+export const sugar = matter("sugar").clear({ ior: 1.54, tint: "#ffffff", at: cm(10) });
+
+// ---------------------------------------------------------------- dishes
+export const plate = asset("plate", ({ radius, of }) => shape
+  .lathe([[0, 0], [radius * 0.62, 0], [radius * 0.86, radius * 0.07], [radius, radius * 0.1]], mm(4.5))
+  .lift(mm(2.3)).of(of), { radius: mm(125), of: stoneware });
+export const bowl = asset("bowl", ({ radius, depth, of }) => shape
+  .lathe([[0, 0], [radius * 0.45, 0], [radius * 0.78, depth * 0.3], [radius * 0.95, depth * 0.7], [radius, depth]], mm(4))
+  .lift(mm(2)).of(of), { radius: mm(70), depth: mm(48), of: porcelain });
+export const tumbler = asset("tumbler", ({ radius, height, of }) => shape
+  .cone(radius * 0.86, radius, height, mm(3)).cut(shape.cone(radius * 0.86 - mm(2.2), radius - mm(2), height).at(0, mm(7), 0), mm(1)).lift(height / 2).of(of), { radius: mm(36), height: mm(92), of: glass });
+export const cup = asset("cup", ({ radius, height, of }) => shape
+  .cylinder(radius, height, mm(6)).cut(shape.cylinder(radius - mm(3.5), height, mm(8)).at(0, mm(4), 0), mm(2))
+  .blend(shape.torus(height * 0.3, mm(4)).tilt(Math.PI / 2).at(radius + mm(4), 0, 0).cut(shape.cylinder(radius - mm(1), height)), mm(3)).lift(height / 2).of(of), { radius: mm(40), height: mm(70), of: porcelain });
+`;

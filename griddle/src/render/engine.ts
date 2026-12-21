@@ -1,0 +1,131 @@
+// engine.ts — owns the GPU: pipelines (cached by their text), buffers, the liquid run, accumulation and display. The same
+// class runs in the browser and, through Dawn, in Node; tests and thumbnails use the latter.
+import type { SceneData } from '../api/scene.ts';
+import { assemble } from './assemble.ts';
+import type { Assembled } from './assemble.ts';
+import { DENOISE, DISPLAY, TRACER } from './kernel.ts';
+import { LiquidRun, plan, FPS } from '../sim/run.ts';
+import type { Problem } from '../problem.ts';
+void TRACER;
+
+export interface LoadReport { compiled: number; reused: boolean; ms: number; simulated: 'kept' | 'restarted' | 'none' }
+export interface View { exposure: number; view: 0 | 1 | 2 | 3; denoise: boolean }
+const V = { sub: (a: number[], b: number[]) => a.map((x, i) => x - b[i]), dot: (a: number[], b: number[]) => a.reduce((s, x, i) => s + x * b[i], 0), len: (a: number[]) => Math.hypot(...a), norm: (a: number[]) => { const l = Math.hypot(...a) || 1; return a.map(x => x / l); }, cross: (a: number[], b: number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] };
+
+export class Engine {
+  dev: GPUDevice; w = 0; h = 0; spp = 0; seed = 1; data: SceneData | null = null; asm: Assembled | null = null; run: LiquidRun | null = null;
+  exposure = 1; metered = false; shaderErrors: string[] = []; problems: Problem[] = [];
+  cam: { pos: number[]; look: number[] } | null = null; // an orbiting viewer, instead of the scene's own camera
+  private pipes = new Map<string, Promise<GPUComputePipeline>>(); private b: Record<string, GPUBuffer> = {}; private out!: GPUTexture; private none: GPUTexture; private smp: GPUSampler;
+  private group: GPUBindGroup | null = null; private trace!: GPUComputePipeline; private frame = 0;
+  constructor(dev: GPUDevice) {
+    this.dev = dev; this.smp = dev.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+    this.none = dev.createTexture({ size: [1, 1, 1], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING });
+  }
+  pipeline = (code: string, label: string): Promise<GPUComputePipeline> => {
+    let p = this.pipes.get(code);
+    if (!p) {
+      p = (async () => {
+        const module = this.dev.createShaderModule({ code, label }), info = await module.getCompilationInfo();
+        const bad = info.messages.filter(m => m.type === 'error');
+        if (bad.length) { const lines = code.split('\n'); throw new Error(`${label}: ${bad.slice(0, 4).map(m => `line ${m.lineNum}: ${m.message}\n    ${lines[m.lineNum - 1]?.trim().slice(0, 160)}`).join('\n')}`); }
+        return this.dev.createComputePipelineAsync({ label, layout: 'auto', compute: { module, entryPoint: 'main' } });
+      })();
+      this.pipes.set(code, p); p.catch(() => this.pipes.delete(code));
+      if (this.pipes.size > 80) this.pipes.delete(this.pipes.keys().next().value!);
+    }
+    return p;
+  };
+  private put(name: string, data: ArrayBuffer | ArrayBufferView, usage = GPUBufferUsage.STORAGE): GPUBuffer {
+    const size = Math.max(16, Math.ceil(data.byteLength / 16) * 16); let b = this.b[name];
+    if (!b || b.size < size) { b?.destroy(); b = this.b[name] = this.dev.createBuffer({ label: name, size, usage: usage | GPUBufferUsage.COPY_DST }); this.group = null; }
+    this.dev.queue.writeBuffer(b, 0, data as any); return b;
+  }
+  resize(w: number, h: number): void {
+    if (w === this.w && h === this.h) return;
+    this.w = w; this.h = h;
+    for (const n of ['acc', 'aoa', 'aon', 't0', 't1']) { this.b[n]?.destroy(); this.b[n] = this.dev.createBuffer({ label: n, size: w * h * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC }); }
+    this.out?.destroy(); this.out = this.dev.createTexture({ size: [w, h], format: 'rgba8unorm', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC });
+    this.group = null; this.restart();
+  }
+  restart(): void { this.frame = 0; this.spp = 0; }
+  /** take a new version of the scene. Only what changed is redone */
+  async load(d: SceneData): Promise<LoadReport> {
+    const t0 = performance.now(), a = assemble(d), reused = this.asm?.shader === a.shader;
+    const p = plan(d, a);
+    this.trace = await this.pipeline(a.shader, 'tracer');
+    let simulated: LoadReport['simulated'] = 'none';
+    if (!p) { this.run?.destroy(); this.run = null; } else if (this.run?.plan.key === p.key) simulated = 'kept'; else { const next = await LiquidRun.create(this.dev, p, a, this.pipeline); this.run?.destroy(); this.run = next; simulated = 'restarted'; }
+    this.data = d; this.asm = a; this.problems = [...a.problems, ...(p?.problems ?? [])];
+    this.put('slots', a.slots); this.put('objs', a.objects); this.put('lits', a.lights);
+    this.group = null; this.metered = d.look.exposure !== 'auto'; if (d.look.exposure !== 'auto') this.exposure = d.look.exposure;
+    this.restart();
+    return { compiled: this.pipes.size, reused, ms: performance.now() - t0, simulated };
+  }
+  /** show the liquid at time t (seconds); simulates up to it if needed. Returns whether it is there yet */
+  seek(t: number, budget = Infinity): boolean {
+    const r = this.run; if (!r) return true;
+    const want = Math.min(r.total - 1, Math.max(0, Math.round(t * FPS) - 1));
+    for (let k = 0; r.done <= want && k < budget; k++) r.advance();
+    if (r.show(want)) { this.group = null; this.restart(); }
+    return r.done > want;
+  }
+  private uniforms(): void {
+    const d = this.data!, a = this.asm!, c = d.camera, L = d.look, u = new Float32Array(56), W = new Uint32Array(u.buffer);
+    const pos = this.cam?.pos ?? c.pos, look = this.cam?.look ?? c.look, z = V.norm(V.sub(look, pos)), x = V.norm(V.cross(z, [0, 1, 0])), y = V.cross(x, z);
+    const s = Math.max(c.focal * 1.05, V.dot(V.sub(c.focus, pos), z)), image = (c.focal * s) / (s - c.focal);
+    u.set([this.w, this.h, this.frame, this.seed, ...pos, c.focal / (2 * c.f), ...x, 0.018 / image, ...y, s, ...z, c.blades], 0);
+    const k = d.sky.power; u.set([...d.sky.top.map(v => v * k), L.bounces, ...d.sky.horizon.map(v => v * k), L.shadows === 'straight' ? 1 : 0, ...d.sky.ground.map(v => v * k), 12 / Math.max(this.exposure, 1e-3)], 20);
+    const r = this.run, on = !!r && r.shown >= 0;
+    if (r && on) u.set([...r.plan.lo, 1, ...r.hi, r.surfH], 32);
+    if (a.liquid) { u.set(a.liquid.med, 40); W.set([a.liquid.matId, a.liquid.slotBase, 0, 0], 44); }
+    W.set([a.nObjects, a.nLights, 0, 0], 48);
+    this.put('uni', u, GPUBufferUsage.UNIFORM);
+  }
+  /** add samples to the picture */
+  sample(n = 1): void {
+    for (let i = 0; i < n; i++) {
+      this.uniforms();
+      const b = this.b;
+      this.group ??= this.dev.createBindGroup({ layout: this.trace.getBindGroupLayout(0), entries: [...[b.uni, b.slots, b.objs, b.lits, b.acc, b.aoa, b.aon].map((buffer, binding) => ({ binding, resource: { buffer } })), { binding: 7, resource: (this.run && this.run.shown >= 0 ? this.run.tex : this.none).createView() }, { binding: 8, resource: this.smp }] });
+      const enc = this.dev.createCommandEncoder(), c = enc.beginComputePass(); c.setPipeline(this.trace); c.setBindGroup(0, this.group); c.dispatchWorkgroups(Math.ceil(this.w / 8), Math.ceil(this.h / 8)); c.end();
+      this.dev.queue.submit([enc.finish()]); this.frame++; this.spp++;
+    }
+  }
+  async read(name: string): Promise<Float32Array> {
+    const size = this.b[name].size, buf = this.dev.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), enc = this.dev.createCommandEncoder();
+    enc.copyBufferToBuffer(this.b[name], 0, buf, 0, size); this.dev.queue.submit([enc.finish()]);
+    await buf.mapAsync(GPUMapMode.READ); const f = new Float32Array(buf.getMappedRange().slice(0)); buf.destroy(); return f;
+  }
+  /** set the exposure from what has been rendered: the middle of the picture counts most, the brightest spots not at all */
+  async meter(): Promise<void> {
+    // blocks, not pixels: after two samples a single pixel is mostly noise, and the unlucky black ones would win the average
+    const f = await this.read('acc'), n = Math.max(6, Math.round(this.w / 40)), v: [number, number][] = [];
+    for (let y = 0; y < this.h; y += n) for (let x = 0; x < this.w; x += n) {
+      let l = 0, c = 0; for (let b = y; b < Math.min(this.h, y + n); b++) for (let a = x; a < Math.min(this.w, x + n); a++) { const i = (b * this.w + a) * 4; l += (0.2126 * f[i] + 0.7152 * f[i + 1] + 0.0722 * f[i + 2]) / Math.max(1, f[i + 3]); c++; }
+      const dx = (x + n / 2) / this.w - 0.5, dy = (y + n / 2) / this.h - 0.55; v.push([l / c, Math.exp(-6 * (dx * dx + dy * dy))]);
+    }
+    v.sort((p, q) => p[0] - q[0]); const cut = Math.max(v[Math.floor(v.length * 0.96)][0], 1e-6), floor = cut * 0.01;
+    let s = 0, w = 0; for (const [l, k] of v) { s += k * Math.log(Math.min(Math.max(l, floor), cut)); w += k; }
+    this.exposure = 0.17 / Math.exp(s / w); this.metered = true;
+  }
+  async display(v: Partial<View> = {}): Promise<GPUTexture> {
+    const L = this.data!.look, view = v.view ?? 0, den = (v.denoise ?? true) && view === 0 && this.spp < 2048, passes = den ? (this.spp < 64 ? 5 : this.spp < 256 ? 4 : 3) : 0;
+    const [D, O] = await Promise.all([this.pipeline(DENOISE, 'denoise'), this.pipeline(DISPLAY, 'display')]);
+    const post = (step: number) => new Float32Array([this.w, this.h, step, (v.exposure ?? this.exposure) * 2 ** L.ev, Math.max(1, this.spp), L.tone === 'film' ? 0 : L.tone === 'agx' ? 1 : 2, L.warm, L.grain, L.vignette, view, 3, 0]);
+    const enc = this.dev.createCommandEncoder(); let src = this.b.acc;
+    for (let i = 0; i <= passes; i++) {
+      const last = i === passes, u = this.put(`post${i}`, post(last ? +den : 1 << i), GPUBufferUsage.UNIFORM), dst = i % 2 ? this.b.t1 : this.b.t0, p = last ? O : D;
+      const g = this.dev.createBindGroup({ layout: p.getBindGroupLayout(0), entries: [u, src, this.b.aoa, this.b.aon].map((buffer, binding) => ({ binding, resource: { buffer } }) as GPUBindGroupEntry).concat({ binding: 4, resource: last ? this.out.createView() : { buffer: dst } }) });
+      const c = enc.beginComputePass(); c.setPipeline(p); c.setBindGroup(0, g); c.dispatchWorkgroups(Math.ceil(this.w / 8), Math.ceil(this.h / 8)); c.end(); src = dst;
+    }
+    this.dev.queue.submit([enc.finish()]); return this.out;
+  }
+  async pixels(v: Partial<View> = {}): Promise<Uint8Array> {
+    const t = await this.display(v), row = Math.ceil((this.w * 4) / 256) * 256, buf = this.dev.createBuffer({ size: row * this.h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), enc = this.dev.createCommandEncoder();
+    enc.copyTextureToBuffer({ texture: t }, { buffer: buf, bytesPerRow: row }, [this.w, this.h]); this.dev.queue.submit([enc.finish()]);
+    await buf.mapAsync(GPUMapMode.READ); const s = new Uint8Array(buf.getMappedRange()), o = new Uint8Array(this.w * this.h * 4); for (let y = 0; y < this.h; y++) o.set(s.subarray(y * row, y * row + this.w * 4), y * this.w * 4);
+    buf.destroy(); return o;
+  }
+  idle(): Promise<undefined> { return this.dev.queue.onSubmittedWorkDone(); }
+}
