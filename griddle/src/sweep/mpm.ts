@@ -71,8 +71,7 @@ export const step = (s, { h, dt, g, nu, c2, tension, forget, limit, full, dim, l
   const filled = cells({ mass, wall }, ({ mass, wall }) => (mass + wall) / full, "filled");   // not clipped at 1: in the bulk, more here makes up for less there
   const covered = gather({ filled }, ({ filled, w }) => w * filled, "covered");
   const touching = gather({ wall }, ({ wall, w }) => w * (wall / full), "touching");
-  const T = each({ T: s.T, covered, touching }, ({ T, covered, touching }) =>
-{
+  const T = each({ T: s.T, covered, touching }, ({ T, covered, touching }) => {
     const t = T + (heat.air - T) * clamp(heat.airRate * dt * (0.99 - covered), 0, 1);   // a hundredth is noise: the inside must not cool
     return t + (heat.solid - t) * clamp(heat.solidRate * dt * touching, 0, 1);
   }, "T");
