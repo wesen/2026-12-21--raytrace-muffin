@@ -1,5 +1,5 @@
 // pantry.ts — ready-made matter, food and dishes, written as a scene module: everything here could be in a user's file
-export const PANTRY_SOURCE = `import { asset, shape, matter, light, watt, fbm, noise, cells, mix, rgb, smoothstep, clamp, length, dot, mm, cm, ml, degC, group, scatter, settlePile, flow, bare, pieces } from "griddle";
+export const PANTRY_SOURCE = `import { asset, shape, chart, matter, light, watt, fbm, noise, cells, mix, rgb, smoothstep, clamp, length, dot, mm, cm, ml, degC, group, scatter, deg, settlePile, flow, bare, pieces } from "griddle";
 import { specks, weave } from "griddle/patterns";
 
 // ---------------------------------------------------------------- a place to put things
@@ -118,18 +118,20 @@ export const settle = (pile, o) => settlePile(pile.items, { density: 480, stiffn
 
 /** where the film's map has the point p: x and z times this. Beyond the rim the map goes on down the side */
 const unrolled = (p, top, from, to) => { const r = length(p.xz) + 0.00001; return (r + smoothstep(from, to, r) * (top(p.x, p.z) - p.y)) / r; };
-const filmed = (s, f, { tint, at, milk }) => {
+const filmed = (s, f, { tint, at, milk, lip }) => {
   const { top, level, cloud, from, to } = f, under = f.under ?? (p => 0);
-  const film = p => { const m = unrolled(p, top, from, to); return level(p.x * m, p.z * m); };
-  const m = s.matter.wet({ level: film, over: under, tint, at, cloudColor: milk, cloud: p => { const m = unrolled(p, top, from, to); return 0.8 - 0.8 * Math.exp(-1500 * smoothstep(0.1, 0.75, cloud(p.x * m, p.z * m)) * Math.max(0, level(p.x * m, p.z * m) - under(p))); } });
+  // a grid of 2 mm cannot hold the round edge of a puddle. The solver gives the line where it ends, and the edge is raised here
+  const film = lip > 0 ? p => { const m = unrolled(p, top, from, to), h = level(p.x * m, p.z * m) - under(p); return under(p) + h + lip * (1 - Math.exp(-Math.max(0, h) / (lip * 0.4))); }
+    : p => { const m = unrolled(p, top, from, to); return level(p.x * m, p.z * m); };
+  const m = s.matter.wet({ level: film, over: under, tint, at, cloudColor: milk, cloud: p => { const m = unrolled(p, top, from, to); return 0.7 - 0.7 * Math.exp(-2200 * smoothstep(0.3, 0.8, cloud(p.x * m, p.z * m)) * Math.max(0, level(p.x * m, p.z * m) - under(p))); } });
   const wet = bare(s).displace(p => { const a = under(p), b = film(p), h = Math.max(mm(0.06) - Math.abs(a - b), 0); return Math.max(a, b) + h * h / mm(0.24); }).of(m);
   return wet;
 };
 /** pour syrup over a pile and let it run: it stands in the hollows, stops at an edge, drips from rim to rim and makes the puddle. drench(cakes, { on: dish, pour: [[x, z], …], volume: ml(50), butter }) gives back the dish and the cakes, wet */
-export const drench = (pile, { tint = "#cb8a35", at = mm(3.4), milk = "#f3dca8", drops = true, report = null, ...o }) => {
+export const drench = (pile, { tint = "#cb8a35", at = mm(3.4), milk = "#f8e2b0", drops = true, report = null, ...o }) => {
   const dry = pieces(pile), all = [o.on, ...dry], done = flow(dry, o); if (report) report(done);
-  const drop = drops ? done.drips.map(({ at: q, size }) => { const r = mm(1.3 + 0.9 * size); return shape.sphere(r).blend(shape.cylinder(r * 0.42, r * 1.6, r * 0.2).at(0, r * 1.05, 0), r * 0.9).at(q[0], q[1] - r * 0.9, q[2]).of(syrup); }) : [];
-  return group([...all.map((s, i) => filmed(s, done.films[i], { tint, at, milk })), ...drop]);
+  const drop = drops ? done.drips.map(({ at: q, size }) => { const r = mm(1.6 + 0.8 * size); return shape.sphere(r).blend(shape.cylinder(r * 0.42, r * 1.6, r * 0.2).at(0, r * 1.05, 0), r * 0.9).at(q[0], q[1] - r * 0.9, q[2]).of(matter("syrup drop").color("#cf8c3c").rough(0.3).scatter({ depth: mm(1.6), tint: "#e8b065" }).coat({ weight: 1, rough: 0.03 })); }) : [];
+  return group([...all.map((s, i) => filmed(s, done.films[i], { tint, at, milk, lip: i ? 0 : mm(0.45) })), ...drop]);
 };
 
 /** a griddle cake: uneven outline, soft shoulders, a side creased in layers where the batter rose, a droop at the rim */
@@ -150,6 +152,112 @@ export const pancake = asset("pancake", ({ radius, thick, droop, crease, lobes, 
   const split = Math.exp(-line * line) * smoothstep(-0.1, 0.5, noise([p.x / mm(24), seed * 2.9, p.z / mm(24)]));
   return d + mm(0.9) * lump + crease * side * (mm(1.0) * layer + mm(1.9) * split);
 }, radius * (2.3 + 0.7 * lobes), thick * 1.7 + droop * 2, radius * (2.3 + 0.7 * lobes)).of(of), { radius: mm(58), thick: mm(19), droop: mm(1.5), crease: 1, lobes: 0, seed: 0, of: batter });
+
+// ---------------------------------------------------------------- a breakfast to look at closely
+// one crater in some of the squares of a grid: a bowl with a low rim. It never leaves its square, so no neighbour is asked
+const craters = (q, seed) => {
+  const c = Math.floor(q) + 0.5, a = cells([c.x, seed + 0.5, c.z]), b = cells([c.x, seed + 7.5, c.z]);
+  const r = 0.07 + 0.13 * a.z, d = length([q.x - c.x + 0.4 * (a.x - 0.5), q.z - c.z + 0.4 * (a.y - 0.5)]) / r;
+  return b.x < 0.55 ? r * (0.22 * Math.exp(-9 * (d - 1.1) * (d - 1.1)) - (1 - smoothstep(0.3, 1.0, d))) : 0;
+};
+// every size of bubble: what they do to the height, in metres
+const bubbles = (q, seed) => mm(17) * craters(q / mm(17), seed) + mm(9) * craters(q / mm(9) + 0.5, seed + 1) + mm(5.5) * craters(q / mm(5.5) + 0.2, seed + 2) + mm(2.8) * craters(q / mm(2.8), seed + 3);
+// how firmly the batter lay on the pan: above 0 it browned
+const browning = (seed, wide) => chart(wide, 420, p => {
+  const q = [p.x + seed * 0.31, seed * 0.17, p.z - seed * 0.23], r = length(p.xz) + 0.0001;
+  const drawn = q + mm(9) * [noise(q / mm(19)), 0, noise(q / mm(19) + 7)] + mm(2.2) * [noise(q / mm(5)), 0, noise(q / mm(5) + 3)];
+  const isles = 0.6 * noise(drawn / mm(25)) + 0.6 * noise([drawn.x / mm(13), 4.7, drawn.z / mm(7)]) + 0.34 * noise(drawn / mm(4.6) + 11) + 0.16 * noise(q / mm(2.3) + 5);
+  const ring = noise([r / mm(6.5) + 1.7 * noise(q / mm(28)), 1.2 * p.x / r, 1.2 * p.z / r + seed]);
+  // the floor of a bubble never touched the pan
+  return isles + 0.3 * ring + 0.16 * smoothstep(mm(20), mm(50), r) + Math.max(-0.5, 420 * Math.min(0, bubbles(q, seed)));
+});
+// open pores in the side: round pits, one in some cubes of a grid. 0 outside, down to -1 at the bottom, times its radius
+const pore = (q, seed, share) => {
+  const c = Math.floor(q) + 0.5, a = cells(c + seed), b = cells(c - seed - 3), r = 0.08 + 0.2 * a.z * a.z;
+  return b.x < share ? -0.8 * r * (1 - smoothstep(0.1, 1.05, length(q - c - 0.4 * (a - 0.5)) / r)) : 0;
+};
+const pores = (p, seed) => mm(9) * pore(p / mm(9), seed, 0.4) + mm(4.5) * pore(p / mm(4.5) + 0.3, seed + 5, 0.65) + mm(2.2) * pore(p / mm(2.2) + 0.6, seed + 9, 0.8);
+const crack = (x, w) => 1 - smoothstep(0, w, Math.abs(x));
+const grains = p => noise(p.xzx / mm(0.93) + 3.1) + 0.55 * noise(p.xzx / mm(0.47) + 8.7);
+const crust = (seed, heat, T, deep, rim, wide) => chart(wide, 1000, p => {
+  const q = [p.x + seed * 0.31, seed * 0.17, p.z - seed * 0.23], t = T(p.x, p.z) + heat, firm = smoothstep(-0.2, 0.06, t);
+  const cracks = crack(noise(q / mm(6.5) + 2), 0.09) * smoothstep(-0.1, 0.25, noise(q / mm(9) + 1)) + 0.6 * crack(noise(q / mm(2.3) + 9), 0.24) + 0.35 * crack(noise(q / mm(1.3) + 5), 0.3);
+  const back = mm(0.5) * (1 - firm) * (1 + 0.8 * noise(q / mm(6)) + 0.35 * noise(q / mm(2)));
+  return deep * rim(p) * (mm(0.8) * noise(q / mm(16)) + mm(0.45) * noise(q / mm(6.5) + 3) + mm(0.16) * noise(q / mm(3.2)) + mm(0.17) * (0.25 + 0.75 * firm) * grains(p) - back - mm(0.24) * cracks * (0.3 + 0.7 * firm)
+    + 0.42 * (1 - 0.25 * firm) * bubbles(q, seed) - mm(0.35) * crack(noise(q / mm(11) + 4.4), 0.05) * smoothstep(0.05, 0.3, noise(q / mm(15) + 2)));
+});
+/** a real griddle cake, down to half a millimetre: browned islands that lay on the pan and stand up, golden floors where bubbles were, cracks, grain, and a side with folds and pores. heat -0.3 is pale, 0.3 nearly burnt; relief 0 makes it smooth */
+export const griddleCake = asset("griddle cake", ({ radius, thick, droop, crease, lobes, seed, heat, relief }) => {
+  const outline = p => { // 0 in the middle, 1 at the rim: an oval with lobes, poured by hand
+    const far = length(p.xz) + 0.0001, c = p.x / far, s = p.z / far;
+    return far / (1 + lobes * smoothstep(0.25, 0.8, far / radius) * (0.3 * noise([c * 0.8 + seed * 2.3, s * 0.8, seed * 0.7]) + 0.14 * noise([c * 2.4, s * 2.4 + seed, 4.4]) + 0.05 * noise([c * 6, s * 6, seed * 1.9]))) / radius;
+  };
+  const wide = radius * 2.35, T = browning(seed, wide), R = crust(seed, heat, T, relief, p => 1 - smoothstep(0.86, 0.99, outline(p)), wide);
+  const grain = p => noise(p / mm(0.62) + seed) + 0.6 * noise(p / mm(0.31) - seed);
+  const face = p => smoothstep(0.55, 0.85, Math.abs(p.n.y) + 0.14 * noise(p / mm(7) + seed) + 0.05 * noise(p / mm(1.5)));
+  const skin = matter("griddled skin").color(p => {
+    const up = face(p), g = grain(p), t = T(p.x, p.z) + heat + 0.17 * grains(p) + 0.05 * g + 0.08 * noise(p / mm(1.4) - seed);
+    // the side: baked dry in the steam between pan and air, darker where it is thin and near the edges, amber down in the pores
+    const lit = 0.5 + 0.6 * fbm(p, { size: mm(8), octaves: 3 }) + 0.9 * (Math.abs(p.n.y) - 0.35) + 0.12 * g, hole = smoothstep(0, mm(0.5), -pores(p, seed));
+    const crumb = mix(mix(rgb("#f7e3b4"), rgb("#e5b45c"), clamp(lit, 0, 1)), rgb("#c98a34"), 0.7 * hole);
+    const pale = mix(rgb("#f4e0ae"), rgb("#ecc163"), smoothstep(-0.62, -0.3, t));
+    const gold = mix(pale, rgb("#dd9422"), smoothstep(-0.38, -0.02, t));
+    const rust = mix(gold, rgb("#ab4419"), smoothstep(-0.06, 0.2, t));
+    const dark = mix(rust, rgb("#7c2b12"), 0.8 * smoothstep(0.2, 0.7, t + 0.12 * noise(p / mm(3))));
+    return mix(crumb, dark, up);
+  }).rough(p => mix(0.62, 0.42, face(p) * smoothstep(-0.05, 0.15, T(p.x, p.z) + heat)))
+    .coat({ weight: p => 0.6 * face(p) * smoothstep(-0.3, 0.1, T(p.x, p.z) + heat), rough: 0.17 })
+    .scatter({ depth: p => mix(mm(0.7), mm(0.25), face(p) * smoothstep(-0.1, 0.15, T(p.x, p.z) + heat)), tint: "#fff0cf" })
+    .bump(p => (mm(0.035) + mm(0.045) * (1 - face(p))) * noise(p / mm(0.85) + seed) + (mm(0.028) + mm(0.03) * (1 - face(p))) * noise(p / mm(0.42) - seed));
+  return shape.field(p => {
+    const wob = noise([p.x / mm(38) + seed * 3.7, seed * 1.3, p.z / mm(38)]), lump = fbm([p.x + seed, p.y, p.z], { size: mm(21), octaves: 2 });
+    const r = radius * outline(p);
+    const u = clamp(r / radius, 0, 1.2), half = thick * 0.5 * (1 + 0.16 * wob - 0.1 * u * u), round = thick * 0.4, y = p.y + droop * u * u * u * (1 + wob);
+    const qx = r - (radius * (1 + 0.055 * wob) - round), qy = Math.abs(y) - (half - round);
+    const d = length([Math.max(qx, 0), Math.max(qy, 0)]) + Math.min(Math.max(qx, qy), 0) - round;
+    const flat = smoothstep(mm(-5), mm(3), qy - qx), side = 1 - flat;
+    const layer = noise([p.x / mm(14), y / mm(4.2) + seed * 5.1, p.z / mm(14)]), fold = 1 - smoothstep(0, 0.12, Math.abs(noise([p.x / mm(19) + seed, y / mm(7), p.z / mm(19)])));
+    const puff = mm(1.5) * noise(p / mm(9.5) + seed) + mm(0.7) * noise(p / mm(4.3)) + mm(0.26) * noise(p / mm(1.9));
+    return d + mm(0.9) * lump + side * (crease * (mm(1.6) * layer + mm(1.3) * fold) - puff - 1.5 * pores(p, seed));
+  }, radius * (2.3 + 0.7 * lobes), thick * 1.7 + droop * 2, radius * (2.3 + 0.7 * lobes)).relief(p => R(p.x, p.z)).of(skin);
+}, { radius: mm(62), thick: mm(15), droop: mm(3), crease: 0.6, lobes: 1, seed: 0, heat: 0, relief: 1 });
+/** a cut piece of butter gone soft: white inside, clear yellow where it has melted, at its foot and in a film over the top */
+export const softButter = asset("soft butter", ({ w, d, h, seed }) => {
+  const melted = p => smoothstep(-0.1, 0.28, noise(p / mm(13) + seed + 0.4) + 0.35 * noise(p / mm(5) - seed) - 45 * (p.y + h * 0.18));
+  return shape.box(w, h, d, h * 0.36)
+    .warp(p => [p.x * (1 + 0.012 / mm(12) * p.y + 9 * p.z * (0.4 + noise([seed, p.z / mm(30), 2]))), p.y + mm(2.2) * noise([p.x / mm(21) + seed, 0.7, p.z / mm(21)]), p.z * (1 + 8 * p.x) + mm(2) * noise([p.x / mm(15), 3.1, seed])], mm(5))
+    .blend(shape.cylinder(w * 0.56, mm(2.2), mm(0.9)).at(w * 0.06, -h * 0.44, d * 0.1), h * 0.8)
+    .displace(p => mm(1.1) * noise(p / mm(9) + seed) + mm(0.45) * noise(p / mm(3.6) - seed) * (1 - melted(p)) - mm(0.5) * smoothstep(0.1, 0.3, Math.abs(noise(p / mm(7.5) + 9))) * (1 - melted(p)))
+    .of(matter("soft butter").color(p => mix(rgb("#fbf4e0"), rgb("#f6dfa0"), melted(p))).rough(p => mix(0.42, 0.25, melted(p))).scatter({ depth: mm(2.4), tint: "#fff7e2" }).coat({ weight: p => 0.25 + 0.75 * melted(p), rough: p => mix(0.22, 0.04, melted(p)) }).bump(p => mm(0.05) * noise(p / mm(1.1)) * (1 - melted(p))));
+}, { w: mm(34), d: mm(29), h: mm(12), seed: 0 });
+// coarse linen: every thread goes over and under, some are thicker, and the weft has slubs in grey and beige
+const linenAt = (p, pitch) => { // height 0..1, tone, how far down between threads
+  const u = p.x / pitch + 0.25 * noise([p.x / mm(9), 1, p.z / mm(14)]), v = p.z / pitch + 0.25 * noise([p.x / mm(14), 5, p.z / mm(9)]), a = Math.floor(u), b = Math.floor(v), f = 2 * (u - a) - 1, g = 2 * (v - b) - 1;
+  const fat = 0.25 * noise([a * 0.77, 3, v / 19]), thick = 0.25 * noise([u / 23, 7, b * 0.83]);
+  const warp = Math.sqrt(Math.max(0.02, 1 - 0.95 * f * f)) * (0.55 + 0.45 * Math.sin(3.14159 * (v + a))) * (1 + fat), weft = Math.sqrt(Math.max(0.02, 1 - 0.95 * g * g)) * (0.55 - 0.45 * Math.sin(3.14159 * (u + b))) * (1 + thick);
+  const slub = noise([u / 34, 11, b * 0.61]) + 0.6 * noise([u / 9, 2, b * 1.3]), warps = noise([a * 0.9, 21, v / 40]);
+  return [Math.max(warp, weft), warp > weft ? 0.15 + 0.5 * warps : 0.1 + 1.1 * slub, noise([p.x / mm(0.23), 0.5, p.z / mm(0.23)])];
+};
+/** a tablecloth of coarse linen: threads over and under each other, thick and thin, with slubs in grey and beige */
+export const coarseLinen = matter("coarse linen").color(p => {
+  const t = linenAt(p, mm(1.05)), thread = mix(rgb("#ece9df"), rgb("#b9ae9a"), clamp(0.12 + 0.75 * t.y, 0, 1));
+  return thread * (0.42 + 0.58 * smoothstep(0.1, 0.75, t.x)) * (1 + 0.1 * t.z);
+}).rough(0.95).sheen({ weight: 0.15 }).scatter({ depth: mm(0.3), tint: "#f6f3ea" }).bump(p => { const t = linenAt(p, mm(1.05)); return mm(0.3) * t.x + mm(0.03) * t.z; });
+/** a flat white dinner plate with a low rim, glazed: a puddle on it finds its own edge */
+export const flatPlate = asset("flat plate", ({ r }) => shape.lathe([[0, 0], [r * 0.7, 0], [r * 0.86, r * 0.018], [r * 0.95, r * 0.052], [r, r * 0.085]], mm(4.6)).lift(mm(2.4)).displace(p => mm(0.35) * noise(p / mm(48))).of(matter("white glaze").color("#ece9e2").rough(0.32).coat({ weight: 1, rough: p => 0.045 + 0.05 * Math.max(0, noise(p / mm(30))) }).bump(p => mm(0.06) * noise(p / mm(11)))), { r: cm(13.5) });
+/** a fork with a resin handle, lying along x: tines to the left */
+export const fork = asset("fork", ({ color }) => {
+  const steel = shape.field(p => {
+    const x = p.x / mm(1), up = 7 * Math.exp(-(x + 34) * (x + 34) / 900) - 0.5 + 5 * smoothstep(-112, -165, x) + 1.2 * smoothstep(-20, 0, x);
+    const w = 3.6 + 1.4 * smoothstep(-22, 0, x) + 9 * smoothstep(-62, -92, x) - 2.2 * smoothstep(-120, -165, x), slot = x < -104 ? Math.abs(Math.abs(p.z / mm(1)) - 3.6) - 1.3 : 9, slot0 = x < -104 ? Math.abs(p.z / mm(1)) - 1.2 : 9;
+    const q = [Math.max(Math.abs(p.z / mm(1)) - w + 1, 0), Math.max(Math.abs(p.y / mm(1) - up - 1.5 - 0.05 * p.z * p.z / mm(1) / mm(1) * smoothstep(-62, -92, x)) - 0.35, 0)];
+    const d = length(q) - 0.9, ends = Math.max(x - 2, -166 - x);
+    return mm(0.55) * Math.max(Math.max(d, ends), 0.6 - Math.min(Math.abs(slot + 1.3) < 9 ? slot : 9, slot0));
+  }, mm(350), mm(34), mm(34)).of(matter("worn steel").color("#d6d3cd").metal().rough(p => 0.2 + 0.1 * noise(p / mm(6)) + 0.05 * noise([p.x / mm(20), p.y / mm(0.6), p.z / mm(0.6)])));
+  const ring = shape.cylinder(mm(6.6), mm(11), mm(1.5)).displace(p => mm(0.5) * Math.cos(p.y / mm(1.1))).tilt(deg(90), deg(90)).at(mm(5), mm(7), 0).of(matter("worn steel").color("#c4c1bc").metal().rough(0.16));
+  const grip = shape.capsule(mm(9.5), mm(82)).stretch(0.82, 1, 1.0).tilt(deg(90), deg(90)).at(mm(56), mm(8.2), 0).of(matter("green resin").color(color).rough(0.3).scatter({ depth: mm(2), tint: "#dfe4b4" }).coat({ weight: 1, rough: 0.05 }).bump(p => mm(0.05) * noise(p / mm(12))));
+  return group([steel, ring, grip]);
+}, { color: "#d2d8b0" });
 
 /** butter */
 export const butterMatter = matter("butter").color("#fbeebb").rough(0.32).scatter({ depth: mm(2.6), tint: "#fff6d6" }).coat({ weight: 0.35, rough: 0.2 });

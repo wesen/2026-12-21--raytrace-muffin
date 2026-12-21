@@ -5,7 +5,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:f
 /** the reference panel and the editor's completions come from the comments in src/api, so they cannot fall behind the code */
 export function reference() {
   const out = [];
-  for (const [file, on] of [['scene', 'scene'], ['shape', 'shape'], ['matter', 'matter'], ['light', 'light'], ['liquid', 'liquid']]) {
+  for (const [file, on] of [['scene', 'scene'], ['shape', 'shape'], ['matter', 'matter'], ['light', 'light'], ['liquid', 'liquid'], ['chart', 'griddle']]) {
     const src = readFileSync(`src/api/${file}.ts`, 'utf8'); let cls = '';
     const lines = src.split('\n');
     for (let i = 0; i < lines.length; i++) {

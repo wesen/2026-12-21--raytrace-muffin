@@ -685,3 +685,86 @@ The guide itself belongs to the request quoted in step 1.
 own = (f - matt) / f
 matt = color (1-metal) (1-F) (1-Fc) (1 - coat F(wi)) cos / pi
 ```
+
+## Step 14: A view into the liquid, skin with real depth, and syrup as a film
+
+The request was a picture as close to reality as I can make it. Two things kept the pancakes looking painted: their relief
+only bent the light, and their syrup was a tint. Both are real shape now. The syrup is solved as a film half a millimetre
+deep on the surface of each cake, which the particle solver, with cells of 2 mm, cannot do. On the way came a view that
+shows the simulation itself, and noise on the CPU that is twenty times faster.
+
+### Prompt Context
+
+**User prompt (verbatim):** "ok, so how about making a photorealistic pancake scene, with proper texture, etc... basically as close to reality as you can"
+
+**User prompt (verbatim):** "can you overlay simulation data to the image, like the cells or other metadata that would allow you to more easily visualize / inspect the fluid simulation, without having to do the whole raytracing thing?"
+
+**User prompt (verbatim):** "i feel it'smissing 3d texture / grain / like it's an irregular surface with little crevaces and such"
+
+**User prompt (verbatim):** "remember to frequently slop publish your progress" and "the more frequent the better"
+
+**User prompt (verbatim):** "why not post with `slop` CLI + jsverb?"
+
+**Assistant interpretation:** Get as near to the reference photo as possible, see into the simulation cheaply, and post often.
+
+**Inferred user intent:** Judge the picture against a photo, not against earlier renders, and follow every stage of it.
+
+**Commits (code):** 1689e89 (`chart` op), d14cf37 (inspect view), 1edb2ee (charts from lambdas, fast noise), 6d0c082 (`drench`)
+
+### What I did
+- `src/render/inspect.ts` and `scripts/inspect.ts`: solids as clay with one ray a pixel, particles coloured by speed,
+  distance or age, and a cut that shows cells, solid cells and the drawn surface. In the workbench it is "Inspect the liquid".
+- `chart(width, cells, p => value)`: a lambda compiled for the CPU, computed once on a grid and read by any kernel.
+- `noised` and `noise1` in `src/lang/ops.ts` written out without arrays.
+- `shape.relief`: a displacement of x and z that `settle` bends under and that a film can fill.
+- `src/api/drench.ts`: the film solver. `scripts/film.ts` draws its maps.
+- `wet({ over, cloud })`: a film whose surface is already part of the shape, and melted butter in it.
+- `scripts/post.ts` keeps posts while the server is away and sends them with the next one. `render.ts --raw` leaves the
+  denoiser out.
+
+### Why
+- The photo has three things a bump cannot give: shadows in crevices, browned parts that stand up at their edges, and syrup
+  that fills hollows. All three need height.
+
+### What worked
+- Inspect: 25 to 33 ms a view on the breakfast scene. Its counts, speeds and distances agree with the particles.
+- Noise: 1150 ns before, 54 ns with the slope and 35 ns without, on 300,000 points with not one different bit. A cake with
+  a relief of 1000 x 1000 points built in 1.1 s, where it took 15.9 s.
+- Film solver against theory: radius of a spreading puddle 48.0 mm against 46.8 (60 s) and 57.2 against 55.7 (240 s);
+  depth of a puddle at rest 1.37 mm against 1.34; no syrup lost from the top cake to the dish (within 0.2%).
+- Tying the colour to the grain: crests touched the pan and are brown, hollows stayed golden. It gave the specks at the
+  edges of the browned islands without any extra pattern.
+
+### What didn't work
+- First relief: cracks along the zero lines of noise looked like worms, or leather. Grain with few cracks looks right.
+- The nine neighbours each bubble asked were not what made building slow. Noise was: every call made about 60 arrays.
+- The film's first time step showed as a checkerboard. My limit for it was for one dimension. Then it was stable and took
+  97 s. Taking the curvature from heights smoothed once removes the shortest waves, which set the limit: 8.5 s.
+- Syrup poured on the top cake only stays there for minutes. That is right, and wrong for the picture. The stream now
+  wanders over the lower cakes and the dish too.
+- The puddle was too shallow by the square root of two. I had set the full pressure at its foot against the contact force,
+  where the balance has the mean pressure.
+- `dial tcp …: connect: connection refused` from slop for a few minutes, while the server was being replaced.
+- A render in the foreground ran into my own limit of two minutes and left no picture.
+
+### What I learned
+- The denoiser hides exactly what this step was about. A picture is only judged without it.
+- A stack of thin, wet things is a graph of surfaces. Unrolled into flat maps, one per piece, each is an ordinary grid.
+
+### What was tricky to build
+- Unrolling. Outside a cake's rim the map goes on down its side: a point belongs to the map radius r + k (top - y). It is one
+  formula, so the shape, the matter and the solver all use it, and none of them needs to know where the side begins.
+- The film has to be the shape's surface and still know the relief below it, for its thickness. Hence `over`.
+
+### What warrants a second pair of eyes
+- `flux` and `run` in `drench.ts`: the limiter takes at most a fifth of a cell's film through one edge in one step.
+- Puddles deeper than 1.6 mm flow as if they were 1.6 mm deep. That slows the start of a pour.
+
+### What should be done in the future
+- Run `drench` on the GPU. It takes 8 to 10 s of the 13 s a scene needs to build, and turning its knobs costs that again.
+- The unexplained factor of five in the speed of the pancake scenes.
+
+### Code review instructions
+- `src/api/drench.ts` from `unroll` down, then `filmed` in `src/api/pantry.ts`.
+- `node --test test/drench.test.ts` (CPU only), `lockf -k out/gpu.lock node --test test/inspect.test.ts`.
+- `node scripts/film.ts <scene.js>` shows the maps.

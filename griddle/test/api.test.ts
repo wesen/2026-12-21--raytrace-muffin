@@ -23,6 +23,6 @@ test('the right settings are accepted', () => {
 });
 test('the reference holds every public verb, with a line about it', () => {
   const r = reference(), has = (on: string, name: string) => r.find((e: any) => e.on === on && e.name === name);
-  for (const [on, name] of [['matter', 'color'], ['liquid', 'pour'], ['group', 'on'], ['shape.…', 'sphere'], ['shape.…', 'box'], ['shape.…', 'lathe'], ['shape.…', 'field'], ['shape.…', 'table'], ['light.…', 'sphere'], ['light.…', 'panel'], ['light.…', 'many'], ['griddle', 'matter'], ['light', 'kelvin']]) assert.ok(has(on, name)?.text, `${on}.${name} is missing`);
+  for (const [on, name] of [['matter', 'color'], ['liquid', 'pour'], ['group', 'on'], ['shape.…', 'sphere'], ['shape.…', 'box'], ['shape.…', 'lathe'], ['shape.…', 'field'], ['shape.…', 'table'], ['light.…', 'sphere'], ['light.…', 'panel'], ['light.…', 'many'], ['griddle', 'matter'], ['griddle', 'chart'], ['light', 'kelvin']]) assert.ok(has(on, name)?.text, `${on}.${name} is missing`);
   const mute = r.filter((e: any) => !e.text).map((e: any) => `${e.on}.${e.name}`); assert.deepEqual(mute, []);
 });
