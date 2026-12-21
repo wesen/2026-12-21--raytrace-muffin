@@ -85,20 +85,21 @@ fn marchLiquid(ro: vec3f, rd: vec3f, inv: vec3f, tmin: f32, tmax: f32) -> f32 {
 // ---------------------------------------------------------------- solids
 fn march(ob: Obj, ro: vec3f, rd: vec3f, t0: f32, t1: f32) -> f32 {
   let o = toLocal(ob, ro); let v = dirLocal(ob, rd);
-  var t = t0; var d = sdfD(ob.ix.x, o + v * t, ob.ix.y);
-  var side = select(-1.0, 1.0, d >= -2.0 * EPS);
-  // starting inside something solid: a contact point. It is dark there
-  if (side < 0.0 && (ob.fl.x & 1u) == 0u) { return t0; }
-  for (var i = 0; i < 192; i++) {
-    let dt = max(abs(d) * ob.lo.w, 0.4 * EPS + t * 1e-5); let n = t + dt;
-    if (n > t1) { return FAR; }
-    let e = sdfD(ob.ix.x, o + v * n, ob.ix.y);
-    if (e * side < 0.0) { // crossed: two steps of regula falsi are enough at this scale
-      var a = t; var b = n; var fa = d; var fb = e;
-      for (var k = 0; k < 2; k++) { let m = a + (b - a) * abs(fa) / max(abs(fa) + abs(fb), 1e-12); let fm = sdfD(ob.ix.x, o + v * m, ob.ix.y); if (fm * side < 0.0) { b = m; fb = fm; } else { a = m; fa = fm; } }
-      return a;
+  var t = t0; var last = t0; var d = 0.0; var side = 0.0;
+  var phase = 0;        // 0: first look, 1: stepping, 2 and 3: closing in on a crossing (regula falsi)
+  var a = 0.0; var b = 0.0; var fa = 0.0; var fb = 0.0;
+  for (var i = 0; i < 224; i++) {
+    // the only call to the shapes in here: a GPU compiler copies all of them into each place that asks for a distance
+    let e = sdfD(ob.ix.x, o + v * t, ob.ix.y);
+    if (phase >= 2) {
+      if (e * side < 0.0) { b = t; fb = e; } else { a = t; fa = e; }
+      if (phase == 3) { return a; } phase = 3; t = a + (b - a) * abs(fa) / max(abs(fa) + abs(fb), 1e-12); continue;
     }
-    t = n; d = e;
+    if (phase == 0) { side = select(-1.0, 1.0, e >= -2.0 * EPS); phase = 1;
+      if (side < 0.0 && (ob.fl.x & 1u) == 0u) { return t0; } // starting inside something solid: a contact point. It is dark there
+    } else if (e * side < 0.0) { a = last; b = t; fa = d; fb = e; phase = 2; t = a + (b - a) * abs(fa) / max(abs(fa) + abs(fb), 1e-12); continue; }
+    last = t; d = e; t += max(abs(d) * ob.lo.w, 0.4 * EPS + t * 1e-5);
+    if (t > t1) { return FAR; }
   }
   return FAR;
 }
@@ -122,8 +123,7 @@ fn normalAt(obj: i32, p: vec3f) -> vec3f {
   let ob = OBJ[obj]; let q = toLocal(ob, p);
   var g: vec3f;
   if ((ob.fl.x & 2u) != 0u) { g = sdfG(ob.ix.x, q, ob.ix.y); }
-  else { let e = 1e-4; let k = vec2f(1.0, -1.0);
-    g = k.xyy * sdfD(ob.ix.x, q + k.xyy * e, ob.ix.y) + k.yyx * sdfD(ob.ix.x, q + k.yyx * e, ob.ix.y) + k.yxy * sdfD(ob.ix.x, q + k.yxy * e, ob.ix.y) + k.xxx * sdfD(ob.ix.x, q + k.xxx * e, ob.ix.y); }
+  else { for (var k = 0; k < 4; k++) { let c = vec3f(select(-1.0, 1.0, k == 0 || k == 3), select(-1.0, 1.0, k == 2 || k == 3), select(-1.0, 1.0, k == 1 || k == 3)); g += c * sdfD(ob.ix.x, q + c * 1e-4, ob.ix.y); } }
   let l = length(g); return select(vec3f(0.0, 1.0, 0.0), dirWorld(ob, g / max(l, 1e-12)), l > 1e-12);
 }
 /** which clear thing contains p: solids before liquids, earlier before later */
@@ -285,17 +285,15 @@ fn walk(i: i32, p0: vec3f, n0: vec3f, mfp: f32, tint: vec3f) -> Walk {
   let ob = OBJ[i];
   // the colour you see after many bounces → the chance of surviving one (Chiang, Kutz and Burley 2016)
   let A = clamp(tint, vec3f(0.0), vec3f(0.98)); let q = 4.09712 + 4.20863 * A - sqrt(9.59217 + 41.6808 * A + 17.7126 * A * A); let alb = 1.0 - q * q;
-  var p = toLocal(ob, p0 - n0 * 2.0 * EPS); var d = dirLocal(ob, cosine(-n0, rnd2())); var beta = vec3f(1.0); var sd = sdfD(ob.ix.x, p, ob.ix.y);
-  for (var k = 0; k < 96; k++) {
-    var s = -log(1.0 - rnd()) * mfp;
-    for (var j = 0; j < 24; j++) {
-      let r = max(-sd * ob.lo.w, EPS); if (s < r) { break; }
-      p += d * r; s -= r; sd = sdfD(ob.ix.x, p, ob.ix.y);
-      if (sd >= 0.0) { let w = dirWorld(ob, p) + vec3f(ob.r0.w, ob.r1.w, ob.r2.w); return Walk(w, normalAt(i, w), beta, true); }
-    }
-    p += d * s; sd = sdfD(ob.ix.x, p, ob.ix.y); beta *= alb;
-    let z = 1.0 - 2.0 * rnd(); let a = 2.0 * PI * rnd(); let r = sqrt(max(0.0, 1.0 - z * z)); d = vec3f(r * cos(a), r * sin(a), z);
-    if (k > 12) { let m = max(max(beta.x, beta.y), beta.z); if (rnd() > m) { break; } beta /= m; }
+  var p = toLocal(ob, p0 - n0 * 2.0 * EPS); var d = dirLocal(ob, cosine(-n0, rnd2())); var beta = vec3f(1.0); var left = -log(1.0 - rnd()) * mfp; var hits = 0;
+  for (var k = 0; k < 420; k++) {
+    let sd = sdfD(ob.ix.x, p, ob.ix.y);
+    if (sd >= 0.0) { if (k == 0) { p -= dirLocal(ob, n0) * EPS * 2.0; continue; } let w = dirWorld(ob, p) + vec3f(ob.r0.w, ob.r1.w, ob.r2.w); return Walk(w, normalAt(i, w), beta, true); }
+    let r = max(-sd * ob.lo.w, EPS);
+    if (left >= r) { p += d * r; left -= r; continue; }
+    p += d * left; left = -log(1.0 - rnd()) * mfp; beta *= alb; hits++;
+    let z = 1.0 - 2.0 * rnd(); let a = 2.0 * PI * rnd(); let s = sqrt(max(0.0, 1.0 - z * z)); d = vec3f(s * cos(a), s * sin(a), z);
+    if (hits > 12) { let m = max(max(beta.x, beta.y), beta.z); if (rnd() > m || hits > 96) { break; } beta /= m; }
   }
   return Walk(p0, n0, vec3f(0.0), false);
 }

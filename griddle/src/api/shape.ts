@@ -128,13 +128,14 @@ export class ShapeImpl {
   _dist(x: number, y: number, z: number): number { const c = this._compiled(), q = applyT(this.rot, [x - this.pos[0], y - this.pos[1], z - this.pos[2]]); return c.sdf.program.js()(q[0], q[1], q[2], c.sdf.data); }
   /** @internal */ _solids(): ShapeImpl[] { return [this]; }
 }
+const spread = (box: Box, i: number) => [0.8191725134, 0.6710436067, 0.5497004779].map((g, k) => box[0][k] + ((i * g) % 1) * (box[1][k] - box[0][k]));
 /** the steepest slope found at 700 points of the box. The proof adds up terms that never peak together and is often four
  *  times too careful, which costs four times the steps. The tracer looks for a change of sign, so should a sharper spot
  *  hide between the points, what can go wrong is a missed sliver, not a hole */
 function steepest(sdf: Instance, box: Box): number {
   const f = sdf.program.js(), d = sdf.data, e = 1e-5; let most = 0;
   for (let i = 1; i <= 700; i++) {
-    const [x, y, z] = [0.8191725134, 0.6710436067, 0.5497004779].map((g, k) => box[0][k] + ((i * g) % 1) * (box[1][k] - box[0][k]));
+    const [x, y, z] = spread(box, i);
     const g = Math.hypot(f(x + e, y, z, d) - f(x - e, y, z, d), f(x, y + e, z, d) - f(x, y - e, z, d), f(x, y, z + e, d) - f(x, y, z - e, d)) / (2 * e);
     if (g > most) most = g;
   }
@@ -173,7 +174,7 @@ const solids = (w: (Shape | Group)[]): ShapeImpl[] => w.flatMap(x => { if (!x ||
 const RESTS = new Map<string, number>();
 const keyOf = (s: ShapeImpl) => `${s._compiled().sdf.program.id}:${Array.from(s._compiled().sdf.data).join()}:${s.rot.join()}`;
 /** the highest (dir -1, looking down) or lowest (dir 1, looking up) surface at (x, z) */
-function surface(list: ShapeImpl[], x: number, z: number, dir: 1 | -1): number {
+export function surface(list: ShapeImpl[], x: number, z: number, dir: 1 | -1): number {
   let best = dir < 0 ? -Infinity : Infinity;
   for (const s of list) {
     const b = s.box; if (x < b[0][0] || x > b[1][0] || z < b[0][2] || z > b[1][2]) continue;

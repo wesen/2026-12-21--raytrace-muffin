@@ -10,9 +10,10 @@ import { liquid } from './liquid.ts';
 import { asset, pile, scatter, scene } from './scene.ts';
 import type { KnobValue, SceneData, SceneDef } from './scene.ts';
 import { rng } from './random.ts';
+import { settlePile } from './settle.ts';
 import { PANTRY_SOURCE } from './pantry.ts';
 
-export const GRIDDLE = { ...FIELD, ...units, shape, group, matter, light, liquid, scene, pile, scatter, asset, rng };
+export const GRIDDLE = { ...FIELD, ...units, shape, group, matter, light, liquid, scene, pile, scatter, asset, rng, settlePile };
 let pantry: Record<string, unknown> | null = null;
 /** ready-made food, dishes and matter, themselves a scene module */
 export const PANTRY = (): Record<string, unknown> => (pantry ??= runModule('pantry.scene.js', PANTRY_SOURCE, { griddle: GRIDDLE }));
