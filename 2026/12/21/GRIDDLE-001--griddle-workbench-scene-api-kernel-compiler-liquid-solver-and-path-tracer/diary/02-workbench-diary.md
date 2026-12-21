@@ -278,3 +278,329 @@ With the solver passing, the compiler went to a subagent. I kept the renderer, w
 
 ### Technical details
 - Exposure 1.241 is with the new meter and the new lamp sampling together; I did not separate the two.
+
+## Step 6: Pancakes, lens blur and caustics
+
+The user sent a reference picture, asked for a more realistic stack, and then for "crazy caustics" with no shortcuts in the algorithms. I made the pancakes softer, put lens blur in the tracer, and added a photon map for light bent by glass and metal.
+
+This step and steps 7 to 11 were written after the work, from commits, logs and notes. Step 12 was written as it happened.
+
+### Prompt Context
+**User prompt (verbatim):** "make some crazy caustics / don't skimp on raytracing algorithms or sim algorithms or anything. especially if we can squeeze performance out of the compiler / custom IR / AST transformation technique."
+
+**User prompt (verbatim):** "also make the pancake stack look more realistic, like the reference image or even better"
+**Assistant interpretation:** Use the better algorithm when there is a choice, and judge the picture against the reference.
+**Inferred user intent:** Pictures that stand next to a photograph.
+**Commit (code):** d70103b, 1248e31
+
+### What I did
+- Progressive photon mapping (`photons` and `gathered` in `src/render/kernel.ts`): photons are kept only after a mirror or glass, and the search radius shrinks with each pass.
+- Dispersion: a path carries all colours until it meets glass that spreads them, then one wavelength (`part`, `spectrum`).
+- Lamps far out of focus are sampled through the lens, so their discs are smooth (`throughLens`, `lampsThroughLens`).
+- Shapes measure their own slope at 700 points, capped by the proved bound (`src/api/shape.ts`).
+
+### Why
+- A small lamp behind glass is almost never found by paths that start at the camera. Paths that start at the lamp find it at once.
+
+### What worked
+- Photons and plain path tracing agree within 0.31% over the whole picture for a glass ball, a dispersing ball and a mirror ring.
+
+### What didn't work
+- The proved slope of a pancake was 6.3, so marching took tiny steps. The measured one is about 1.7.
+- The prism showed no spectrum. Its angle was guessed. Computed from the minimum deviation (incidence 54.1°), the spectrum appeared.
+
+### What I learned
+- A proof about the worst case is a poor step size. It is a good cap for a measurement.
+
+### What was tricky to build
+- Light must be counted once. A path that has touched something matt and then reaches a lamp through glass is dropped, because the photon map already has it (`landed`, `bent`).
+
+### What warrants a second pair of eyes
+- The brightest twentieth of the dispersing ball is 2.4% low in blue.
+
+### What should be done in the future
+- Photons for liquids that move: the map restarts with every frame.
+
+### Code review instructions
+- `node --test test/render.test.ts` in `griddle/`, about a minute.
+
+### Technical details
+- `look({ caustics: "auto" | "photons" | "path" | "off" })`; auto takes photons when the scene has lamps and something that bends or mirrors their light.
+
+## Step 7: Gravity for the pancakes, and a faster marcher
+
+Pancakes were stacked by their boxes and hovered or cut into each other. They now settle as soft plates: the whole pile is solved at once for the shape it comes to rest in.
+
+### Prompt Context
+**User prompt (verbatim):** "simulate gravity for the pancakes too?"
+**Assistant interpretation:** A static solution, not an animation: where does each cake end up?
+**Inferred user intent:** Contact that looks right, with sag at the free edge.
+**Commit (code):** 014b2de
+
+### What I did
+- `src/api/settle.ts`: each cake is a thin elastic plate whose sag is a polynomial of degree 4 (15 numbers). Weight, bending and the squeezing of what touches add up to one energy, and Newton's method finds its minimum for the whole pile.
+- The 15 numbers bend the distance function and are data, so a pile that settles differently needs no new shader.
+- One call to the distance function per marching step instead of several copies of it.
+
+### Why
+- WGSL compilers copy a called function into each place that calls it. Five copies of a large scene made compiling slow.
+
+### What worked
+- Compiling fell from 27 s to 5 s on the tall stack, and tracing got about 20% faster.
+- `test/settle.test.ts`: every layer carries the weight above it within 0.5% (3.428 N at the bottom to 0.561 N at the top). A disc held at its middle droops as plate theory says, within 8% of what a polynomial of degree 4 can do.
+
+### What didn't work
+- A cheaper shape without noise for the far part of a ray made tracing slower (0.96 times the speed), so I dropped it.
+- Later (step 11), settling took the roomy field box for the radius and touched only the piece directly below.
+
+### What I learned
+- The number of places that call the distance function matters more for compile time than its size.
+
+### What was tricky to build
+- What touches what depends on the sag, and the sag on what touches. The energy is convex, so there is one answer, and a line search keeps Newton's steps from overshooting it.
+
+### What warrants a second pair of eyes
+- Thin plate theory is a stretch for a cake 14 mm thick and 55 mm in radius. The stiffness (9 kPa) is a guess that looks right.
+
+### What should be done in the future
+- Stacks that are not vertical.
+
+### Code review instructions
+- `settlePile` in `src/api/settle.ts`, then the test.
+
+### Technical details
+- The disc in the test droops 59.359 mm. Held at a point, theory says 70.307 mm, and the best a polynomial of degree 4 can do is 0.835 of that.
+
+## Step 8: Baking costly shapes, and what each part costs
+
+The user encouraged compiler work that keeps scenes simple and makes them fast. Costly shapes are now sampled into a 3D texture on load, without a word in the scene.
+
+### Prompt Context
+**User prompt (verbatim):** "don't hesitate to also consider compielr optimizations and changes to the IR or annotations or other ways of having clean input code but highly performant output code"
+**Assistant interpretation:** The compiler should find the fast form. Annotations are the last resort.
+**Inferred user intent:** Clean scenes and no manual tuning.
+**Commit (code):** 5104eff
+
+### What I did
+- `src/render/bake.ts`: shapes above a cost limit go into one shared 3D texture, four to a slab, one per channel. Within two errors of the surface the exact function is still asked, so the surface does not change.
+- Light wanders inside a material only where the camera sees it directly. Later bounces use a matt surface of the same colour.
+- `scripts/baking.ts` and `scripts/ablate.ts` measure the effects.
+
+### Why
+- Most steps of a ray are far from any surface, where a slightly wrong distance is as good as the exact one.
+
+### What worked
+| Scene | Before | After |
+| --- | --- | --- |
+| Tall, baking | 112.5 ms | 97.4 ms |
+| Reference, baking | 85.6 ms | 73.1 ms |
+| Tall, scattering at first sight only | 110 ms | 84 ms |
+| Reference, scattering at first sight only | 82 ms | 60 ms |
+
+- Times are per sample. Brightness changed by 0.02% with baking and by less than 0.1% with the scattering rule.
+
+### What didn't work
+- The first voxels were 5.17 mm, too coarse to answer anything near a surface.
+
+### What I learned
+- I expected more than 1.15 times from baking. The rest of the time is in scattering walks (about 45%), not in distances.
+
+### What was tricky to build
+- The texture must never claim more room than there is. Its error is measured and subtracted.
+
+### What warrants a second pair of eyes
+- The error is measured at sample points, not proved.
+
+### What should be done in the future
+- Bake several shapes of a pile once when they share a form.
+
+### Code review instructions
+- `baked` and `near` in `src/render/kernel.ts`.
+
+### Technical details
+- Slabs are stacked along the shapes' height, because things on tables are flat.
+
+## Step 9: The workbench
+
+The page in the browser: a live picture, an editor, sliders, the preset gallery, and tabs that show what the compiler did.
+
+### Prompt Context
+**User prompt (verbatim):** See Steps 1 and 3 ("implement as workbench", "make a ton of presets in the IDE").
+**Assistant interpretation:** One page, no framework beyond Preact-style JSX, the same engine as the scripts.
+**Inferred user intent:** Change a scene and see it at once.
+**Commit (code):** cc8705e
+
+### What I did
+- `src/app/`: stage (orbit, pan, zoom, views, timeline), editor with completions and problems at their line, knobs, gallery, Kernels, Stages and Reference tabs.
+- `scripts/browser.ts` opens it in headless Chrome, runs a line of JavaScript and takes a screenshot.
+
+### Why
+- Numbers in a scene are data, not code, so a slider must not compile anything.
+
+### What worked
+- Changing `pancakes` to 7 reused all shaders and took 94 ms.
+- A misspelt `.kelvn` gives "Error, line 11 … did you mean 'kelvin'?" and the last good picture stays.
+
+### What didn't work
+- Links from WGSL lines back to scene lines were missing for kernels that come from the pantry.
+
+### What I learned
+- Keeping the last good picture matters more than showing the error large.
+
+### What was tricky to build
+- A scene is a module the user is still typing. Every stage must be able to fail without taking the page with it.
+
+### What warrants a second pair of eyes
+- It was checked in Chrome only.
+
+### What should be done in the future
+- Show how the kernel changed when an edit does compile.
+
+### Code review instructions
+- `node scripts/build.mjs --serve`, then open port 8137.
+
+### Technical details
+- The page and the scripts share `src/render/engine.ts`. Only the GPU device comes from elsewhere (`src/node.ts`).
+
+## Step 10: Sixty presets, and a cache that mixed up materials
+
+Making many presets was the best test so far. Copper came out as plastic and neon tubes came out black, but only after certain other scenes.
+
+### Prompt Context
+**User prompt (verbatim):** "make a ton of presets in the IDE."
+**Assistant interpretation:** Cover each part of the system, and look at every picture.
+**Inferred user intent:** A gallery to play with, and proof of range.
+**Commit (code):** 0ab922a, b51a1cd
+
+### What I did
+- 61 presets in 11 groups, rendered with `scripts/presets.ts` and looked at in contact sheets.
+- Found the fault: the compiler leaves out terms that are 0 (metal, coat, glow), but the cache key said only "a number is here". Brass after chalk got chalk's kernel.
+- Put what was left out into the key (`leftOut`), with `test/matter.test.ts`.
+- Replaced the formula for light lost between rough facets with an integrated 16×16 table (`src/render/loss.ts`).
+
+### Why
+- Any decision the compiler takes from a value has to be part of the key.
+
+### What worked
+- 6 of the 7 new tests fail without the fix and pass with it.
+
+### What didn't work
+- My furnace test had passed for metal because of the same fault: it had been testing plastic. The true error for polished metal was +5.82%. With the table all roughnesses are within 0.21%.
+- A rational fit (worst 0.25) and a log-polynomial fit (worst 0.076) of the lost light were both worse than the table (worst 0.0148).
+
+### What I learned
+- A check that passes at first try deserves a look at what it measured.
+
+### What was tricky to build
+- The fault depended on the order of scenes. One scene alone was always right.
+
+### What warrants a second pair of eyes
+- Other places that decide by a value. The sweep compiler's author has been told.
+
+### What should be done in the future
+- A test that loads every preset after every other kind of material.
+
+### Code review instructions
+- `leftOut` in `src/api/matter.ts` and `node --test test/matter.test.ts`.
+
+### Technical details
+- Table: axes √cos θ and roughness, rms error 0.0014. Loss at roughness 1, straight down, equals ln 2, as theory says.
+
+## Step 11: A wider scene API, and pancakes that look griddled
+
+The user allowed changes to the API at any point, then sent a photograph of real pancakes and asked what it would take. My answer was a list of six things. This step builds them.
+
+### Prompt Context
+**User prompt (verbatim):** "after all this work btw, would you extend / improve the JS API ? you're welcome to modify it at any point you want, if it serves the end result"
+
+**User prompt (verbatim):** "[Image #5] what would it take to have realistic looking pancakes like this?"
+**Assistant interpretation:** Let the scenes show what the API lacks. Then match the photograph.
+**Inferred user intent:** An API that stays pleasant while the pictures get better.
+**Commit (code):** b51a1cd, a248209
+
+### What I did
+- API: `.on`, `.restOn`, `row`, `around`, `curve`, `c.frame`, `s.inView`, `.slope`, a `griddle/patterns` module, and errors for every misspelt setting.
+- Pancakes: browning in islands with pale rims (`griddled`), a film of syrup that fills the relief (`.wet`), piles that fan out, a softened butter pat, a linen cloth.
+- Liquids: `.push`, `.tension`, `.cool`, on hooks the solver's author added.
+
+### Why
+- The photograph differs from my earlier stack in browning, wetness and disorder, more than in lighting.
+
+### What worked
+- The preset `breakfast-griddled` is close to the photograph in colour, gloss and layout.
+
+### What didn't work
+- `scatter` swallowed errors and placed fewer pieces: 22 of 38 blueberries and 0 of 9 raspberries. It now says "found room for x of n" and passes real errors on.
+- A highlight showed a dot pattern. I first blamed the denoiser. The cause was that the coat was asked for in only 6% of samples; it now gets a third of the first bounces, with the weights corrected.
+- `a.at().blend(b)` moved `b` into the frame of `a`.
+
+### What I learned
+- Silent repair hides faults. Every one of these was found by eye, late.
+
+### What was tricky to build
+- The outline noise of a pancake was infinitely steep at its centre. It now fades in towards the rim, and slopes fell from 3.2, 10.5 and 24.5 to 1.7, 1.8 and 1.7.
+
+### What warrants a second pair of eyes
+- On scattering material the two ways of asking for the coat differ by 0.95% in blue. The limit in the test is 1%.
+
+### What should be done in the future
+- Light scattering inside simulated liquid, and steam. Neither exists.
+
+### Code review instructions
+- `presets/breakfast-griddled.scene.js` first: it is the shortest way to see the API.
+
+### Technical details
+- 1000×750, about 220 ms per sample.
+
+## Step 12: A picture log, and water that was black
+
+The user asked for a page to follow the work on. A subagent finished and tested it while I went on. The first picture I posted about a fault was the black water, which turned out to affect every glass object with flat faces.
+
+### Prompt Context
+**User prompt (verbatim):** "can you run `slop help --all`, and create a small app and jsverbs to push images to slop.manuel.playback.scapegoat.dev as you render and all, so I can follow your progress? basically a bit like a tumblr I can follow as you work, with some additional info what each image is about."
+
+**User prompt (verbatim):** "you can do that in a subagent maybe? also, maybe study in ~/code/go-go-golems/slop-computer and ~/code/go-go-golems/glazed or go-go-goja if there is a way for jsverbs to take actual filenames / read file content as arguments ? because I think currently the data needs to be passed through stdin"
+**Assistant interpretation:** Post as I go, and hand the plumbing and the question to a subagent.
+**Inferred user intent:** See progress without asking.
+**Commit (code):** 3344ea6, f05a841, ba4dcf1
+
+### What I did
+- `feed/` (page, actor, verbs) and `scripts/post.ts`. The answer to the file-name question is in `reference/slop-verbs-file-arguments.md`.
+- Coloured each path by how it ended, in a copy of the source: in the water nearly all ran out of their 48 steps. Then by what they spent steps on: hits of the tank that changed nothing.
+- `normalAt` measures the slope around the point when the derivative is 0.
+
+### Why
+- On a flat face the distance can be exactly 0, and there `max(q, 0)` and `min(q, 0)` both have slope 0. The normal fell back to "up", so a ray on a wall was moved along it, never into it.
+
+### What worked
+- A clear box in a white room now vanishes:
+
+| Shape | Before | After |
+| --- | --- | --- |
+| Box | −21.30% | −0.01% |
+| Tank | −35.74% | −0.05% |
+| Tank from the front | −55.20% | 0.00% |
+
+### What didn't work
+- The actor used a global `Buffer`, which slop actors do not have, so every post failed until it came from `use('buffer')`.
+- My first version of the test called `lookAt`: `the camera has no 'lookAt': did you mean 'look'?`
+- Syrup films on the pancakes are lumpy and torn, with and without surface tension. They are thinner than a cell. The solver's author is working on it.
+
+### What I learned
+- The old furnace test used a ball, which has no flat face. The tests now have both.
+- A made-up normal is worse than a coarse one.
+
+### What was tricky to build
+- My first guess was wrong: I expected repeated hits of the water's own surface. Colouring the paths by what they spent their steps on showed that it was the glass.
+
+### What warrants a second pair of eyes
+- Other uses of the derivative that divide by its length, such as the solver's walls.
+
+### What should be done in the future
+- Rewrite `max` and `min` derivatives at a tie as the average of both sides, which would remove the case.
+
+### Code review instructions
+- `normalAt` in `src/render/kernel.ts` and `node --test --test-name-pattern='flat faces' test/render.test.ts`.
+
+### Technical details
+- The page is on the user's slop server at `/griddle`. The host name is not in the repository.
