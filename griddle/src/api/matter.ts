@@ -16,12 +16,13 @@ interface Look {
   color: Field; rough: Field; metal: Field; ior: number;
   coat: Field; coatRough: Field; sheen: Field; sheenColor: Field; film: Field; glow: Field; glowPower: number;
   depth: Field; inside: Field; clear: boolean; tint: Field; tintAt: number; abbe: number; bump: Function | null;
+  wet: Field | null; wetTint: Field; wetAt: number;
 }
 /** the outputs of a material kernel, in order. render/kernel.ts reads them into `struct Mat` */
 export const OUT: [keyof Look | 'bumpg' | 'sigma', Ty][] = [
   ['color', 'v3'], ['rough', 'f'], ['metal', 'f'], ['ior', 'f'], ['coat', 'f'], ['coatRough', 'f'], ['sheen', 'v3'], ['film', 'f'], ['glow', 'v3'], ['depth', 'f'], ['inside', 'v3'], ['clear', 'f'], ['sigma', 'v3'], ['bumpg', 'v3'],
 ];
-const BASE: Look = { color: '#cccccc', rough: 0.5, metal: 0, ior: 1.5, coat: 0, coatRough: 0.05, sheen: 0, sheenColor: '#ffffff', film: 0, glow: '#000000', glowPower: 0, depth: 0, inside: '#ffffff', clear: false, tint: '#ffffff', tintAt: 0.01, abbe: 0, bump: null };
+const BASE: Look = { color: '#cccccc', rough: 0.5, metal: 0, ior: 1.5, coat: 0, coatRough: 0.05, sheen: 0, sheenColor: '#ffffff', film: 0, glow: '#000000', glowPower: 0, depth: 0, inside: '#ffffff', clear: false, tint: '#ffffff', tintAt: 0.01, abbe: 0, bump: null, wet: null, wetTint: '#ffffff', wetAt: 0.01 };
 
 export class MatterImpl {
   name: string; look: Look; flowing: { density: number; viscosity: number | Function } | null; docs: Doc;
@@ -51,6 +52,9 @@ export class MatterImpl {
   glow(c: Field, power = 1): Matter { return this._set({ glow: c, glowPower: power }); }
   /** small relief that only bends the light: p => height in metres */
   bump(f: Function): Matter { return this._set({ bump: f }); }
+  /** a film of liquid lying on it. level: p => height in metres, on the same scale as bump, so it fills the hollows, leaves
+   *  the crests dry and ends in a real edge. White light has the colour `tint` after `at` metres of it */
+  wet(o: { level: Function | number; tint?: Field; at?: number }): Matter { return this._set({ wet: o.level, wetTint: o.tint ?? '#ffffff', wetAt: o.at ?? 0.01 }); }
   /** how it moves: kg/m³ and Pa·s (water 0.001, oil 0.08, syrup 0.8, honey 10); viscosity may be T => …, in kelvin */
   flow(o: { density?: number; viscosity: number | Function }): Matter { return guard(new MatterImpl(this.name, this.look, { density: o.density ?? 1000, viscosity: o.viscosity }, this.docs), 'a matter'); }
   doc(d: Doc): Matter { return guard(new MatterImpl(this.name, this.look, this.flowing, { ...this.docs, ...d }), 'a matter'); }
@@ -72,7 +76,7 @@ function unit(what: string, x: Field): Field {
 
 /** the terms emitMatter leaves out of the code. This is decided from values, and a kernel's key only knows that a number
  *  is there, not that it is 0; without this in the key, brass compiled after chalk came out as chalk */
-const leftOut = (l: Look): string => (['metal', 'coat', 'film', 'depth', 'sheen', 'glowPower'] as const).filter(k => l[k] === 0).join(',') + (l.clear ? '' : ',clear') + (l.bump ? '' : ',bump');
+const leftOut = (l: Look): string => (['metal', 'coat', 'film', 'depth', 'sheen', 'glowPower'] as const).filter(k => l[k] === 0).join(',') + (l.clear ? '' : ',clear') + (l.bump ? '' : ',bump') + (l.wet ? '' : ',wet');
 
 function emitMatter(kb: KernelBuilder, l: Look): V[] {
   const p = kb.input('p', 'v3');
@@ -84,7 +88,23 @@ function emitMatter(kb: KernelBuilder, l: Look): V[] {
   };
   const zero3 = kb.k([0, 0, 0]);
   const off = (key: keyof Look) => l[key] === 0; // left out altogether, so the code has no trace of it
+  // The film. Its thickness is level minus relief. Under it the colour deepens: light that the skin sends back is partly
+  // turned round again at the film's surface (Lekner and Dorf 1988), c (1 - r) / (1 - c r), and then crosses the film twice.
+  const op = (k: string, ...a: V[]) => kb.lane(k, a), num = (x: number) => kb.k(x);
+  const relief = l.bump ? kb.apply(l.bump, [{ v: p }], ['bump'], 'f') : num(0);
+  const film = l.wet ? (() => {
+    const level = f('wet', 'f'), over = op('sub', level, relief), soft = num(6e-5), h = op('max', op('sub', soft, op('abs', over)), num(0));
+    const tint = op('div', op('log', op('max', f('wetTint', 'v3'), num(1e-3))), kb.val({ host: l.wetAt, path: ['wetAt'] }));
+    return { on: op('smoothstep', num(-2e-5), num(6e-5), over), top: op('add', op('max', relief, level), op('div', op('mul', h, h), num(2.4e-4))), stain: op('exp', op('mul', tint, op('mul', num(2.3), op('max', over, num(0))))) };
+  })() : null;
   return OUT.map(([key, ty]) => {
+    if (film) switch (key) {
+      case 'color': { const c = f('color', 'v3'), r = 0.46; return op('mix', c, op('mul', op('div', op('mul', c, num(1 - r)), op('sub', num(1), op('mul', c, num(r)))), film.stain), film.on); }
+      case 'coat': return op('max', film.on, off('coat') ? num(0) : f('coat', 'f'));
+      case 'coatRough': return op('mix', f('coatRough', 'f'), num(0.04), film.on);
+      case 'ior': return op('mix', f('ior', 'f'), num(1.12), film.on); // syrup on starch: hardly a boundary at all
+      case 'bumpg': return gradient(kb.b, film.top) ?? zero3;
+    }
     switch (key) {
       case 'sheen': return off('sheen') ? zero3 : kb.lane('mul', [f('sheenColor', 'v3'), f('sheen', 'f')]);
       case 'glow': return l.glowPower === 0 ? zero3 : kb.lane('mul', [f('glow', 'v3'), kb.val({ host: l.glowPower, path: ['glowPower'] })]);

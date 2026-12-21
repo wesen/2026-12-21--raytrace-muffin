@@ -19,7 +19,9 @@ const pw = (x: number, n: number) => (n <= 0 ? (n === 0 ? 1 : 0) : x ** n);
 
 export function settlePile(items: ShapeImpl[], o: Soft): Settled {
   const rho = o.density ?? 480, E = o.stiffness ?? 9000, M = items.length, below = o.on._solids() as ShapeImpl[], P = o.points ?? 96;
-  const disc = items.map(s => { const b = s.box, r = Math.min(b[1][0] - b[0][0], b[1][2] - b[0][2]) / 2; return { r, c: s.pos, rot: s.rot }; });
+  const disc = items.map(s => { const b = s.box, far = Math.hypot(b[1][0] - b[0][0], b[1][2] - b[0][2]) / 2; let r = 0.002; // the farthest there is anything of it: the box may be roomy
+    for (let k = 0; k < 64; k++) { const a = (k * Math.PI) / 32; for (let q = far; q > r; q -= far / 120) if (Number.isFinite(surface([s], s.pos[0] + q * Math.cos(a), s.pos[2] + q * Math.sin(a), -1))) { r = q; break; } }
+    return { r: r * 1.01, c: s.pos, rot: s.rot }; });
   // a point of the pile, in the coordinates of plate i: -1 .. 1 over its disc
   const local = (i: number, x: number, z: number): [number, number] => { const { r, c, rot } = disc[i], a = x - c[0], b = z - c[2]; return [(rot[0] * a + rot[6] * b) / r, (rot[2] * a + rot[8] * b) / r]; };
   const phi = (u: number, v: number) => TERMS.map(([a, b]) => pw(u, a) * pw(v, b));
@@ -36,8 +38,9 @@ export function settlePile(items: ShapeImpl[], o: Soft): Settled {
       const xx = TERMS.map(([a, b]) => (a * (a - 1) * pw(u, a - 2) * pw(v, b)) / (r * r)), zz = TERMS.map(([a, b]) => (b * (b - 1) * pw(u, a) * pw(v, b - 2)) / (r * r)), xz = TERMS.map(([a, b]) => (a * b * pw(u, a - 1) * pw(v, b - 1)) / (r * r));
       for (let k = 0; k < N; k++) for (let l = 0; l < N; l++) H0[(i * N + k) * n + i * N + l] += D * dA * ((xx[k] + zz[k]) * (xx[l] + zz[l]) - (1 - NU) * (xx[k] * zz[l] + zz[k] * xx[l] - 2 * xz[k] * xz[l]));
       // what this point can land on: the plate below, or the ground
-      if (i > 0) { const s = surface([items[i - 1]], x, z, -1); if (Number.isFinite(s)) touches.push({ upper: i, lower: i - 1, pu: ph, pl: phi(...local(i - 1, x, z)), gap: foot - s, k: (E / t) * dA }); }
-      if (i === 0) { const s = surface(below, x, z, -1); if (Number.isFinite(s)) touches.push({ upper: i, lower: -1, pu: ph, pl: [], gap: foot - s, k: (4 * E / t) * dA }); }
+      // the highest thing under it here: in a fanned pile that need not be the piece before, and at the edge it is the dish
+      let s = surface(below, x, z, -1), lower = -1; for (let j = 0; j < i; j++) { const h = surface([items[j]], x, z, -1); if (h > s) { s = h; lower = j; } }
+      if (Number.isFinite(s)) touches.push({ upper: i, lower, pu: ph, pl: lower < 0 ? [] : phi(...local(lower, x, z)), gap: foot - s, k: ((lower < 0 ? 4 : 1) * E / t) * dA });
     }
     weight.push(w); for (let k = 0; k < N; k++) H0[(i * N + k) * (n + 1)] += 1e-7; // a trace of stiffness, so that a plate touching nothing still has an answer
   }
@@ -63,7 +66,7 @@ export function settlePile(items: ShapeImpl[], o: Soft): Settled {
   const coef = items.map((_, i) => Array.from(q.subarray(i * N, i * N + N)));
   const sag = coef.map(c => { let lo = Infinity, hi = -Infinity; for (let a = 0; a < 40; a++) { const w = phi(Math.cos(a), Math.sin(a)).reduce((s, y, k) => s + y * c[k], 0); lo = Math.min(lo, w); hi = Math.max(hi, w); } return Math.max(Math.abs(c[0] - lo), Math.abs(hi - c[0])); });
   // height goes into the position; only what is left bends the shape, so that its box stays tight
-  const most = coef.map(c => { let m = 0; for (let u = -1.15; u <= 1.16; u += 0.1) for (let v = -1.15; v <= 1.16; v += 0.1) if (u * u + v * v < 1.33) m = Math.max(m, Math.abs(phi(u, v).reduce((s, y, k) => s + (k ? y * c[k] : 0), 0))); return m; });
+  const most = coef.map(c => { let m = 0; for (let u = -1.15; u <= 1.16; u += 0.1) for (let v = -1.15; v <= 1.16; v += 0.1) if (u * u + v * v < 1.09) m = Math.max(m, Math.abs(phi(u, v).reduce((s, y, k) => s + (k ? y * c[k] : 0), 0))); return m; });
   return { group: group(items.map((s, i) => o.bend(s.lift(coef[i][0]), [0, ...coef[i].slice(1)], disc[i].r, 1.05 * most[i]))), report: { weight, carried, sag, steps } };
 }
 /** Cholesky, in place */

@@ -423,11 +423,15 @@ fn radiance(ro0: vec3f, rd0: vec3f) -> Sample {
     out.L += min(beta * M.glow * 2.0, vec3f(select(U.skyG.w, 1e6, b == 0)));
     if (b >= i32(U.skyT.w)) { break; }
 
-    var B = basis(n); let wo = -rd * B; let l = lobes(M, max(wo.z, 0.0)); if (wo.z <= 0.0) { break; }
+    var B = basis(n); let wo = -rd * B; var l = lobes(M, max(wo.z, 0.0)); if (wo.z <= 0.0) { break; }
+    // A smooth coat sends back 4% of the light, but it may be a window's. Asked 6% of the time, it is a sprinkle of white
+    // dots; so where the camera looks straight at one, a third of the samples go there
+    if (b == 0 && M.coatRough < 0.25 && l.pc > 0.0) { let q = max(l.pc, 0.34 * M.coat); l.ps *= (1.0 - q) / (1.0 - l.pc); l.pc = q; }
     var at = p; // light wanders inside only where the camera can see it do so; later bounces get a matt surface of the same colour
     if (b > 0 && M.depth > 0.0) { M.color *= 0.5 + 0.5 * M.inside; M.depth = 0.0; }
     let through = M.depth > 0.0 && h.obj != LIQ; var tone = vec3f(1.0); var inside = false;
-    let bounce = clamp(l.Fc + (1.0 - l.Fc) * lum(l.F), 1e-3, 1.0); if (through) { inside = rnd() > bounce; if (!inside) { beta /= bounce; } }
+    let sent = clamp(l.Fc + (1.0 - l.Fc) * lum(l.F), 1e-3, 0.999); let bounce = max(sent, select(0.0, 0.34 * M.coat, b == 0 && M.coatRough < 0.25));
+    if (through) { inside = rnd() > bounce; if (inside) { beta *= (1.0 - sent) / (1.0 - bounce); } else { beta /= bounce; let on = l.pc + l.ps; l.pc /= on; l.ps /= on; } }
     if (inside) {
       // into the body: come out somewhere else as soft light, tinted by the skin on the way in and on the way out
       let w = walk(h.obj, p, n, M.depth, M.inside); if (!w.ok) { break; }
@@ -518,6 +522,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   // how noisy is this pixel? the spread of its own samples; smooth areas are then left alone
   let mean = SRC[i].xyz / max(SRC[i].w, 1.0);
   var s = 0.0; if (first) { s = sqrt(max(AON[i].w / P.spp - lum(mean) * lum(mean), 0.0) / P.spp) / max(lum(a0.xyz), 0.02); } else { s = c0.w; }
+  // one pixel's spread is itself a guess from few samples: take the average with its neighbours
+  if (first) { var t = 0.0; var m = 0.0; for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) { let r = q + vec2i(x, y); if (any(r < vec2i(0)) || any(r >= R)) { continue; } let j = u32(r.y * R.x + r.x); let mj = lum(SRC[j].xyz) / max(SRC[j].w, 1.0);
+    t += sqrt(max(AON[j].w / P.spp - mj * mj, 0.0) / P.spp) / max(lum(alb(j).xyz), 0.02); m += 1.0; } } s = min(t / m, 4.0 * s + 0.5 * lum(c0.xyz)); }
   var sum = vec3f(0.0); var W = 0.0; var S = 0.0;
   let k = array<f32, 3>(0.375, 0.25, 0.0625);
   for (var y = -2; y <= 2; y++) { for (var x = -2; x <= 2; x++) {

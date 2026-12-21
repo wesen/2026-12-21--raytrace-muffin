@@ -38,3 +38,11 @@ for (const [what, body] of [
   for (const d of diff) assert.ok(Math.abs(d) < 0.03, `off by ${(d * 100).toFixed(1)}%`);
 });
 test.after(() => setTimeout(() => process.exit(), 50));
+test('a coat looks the same however often it is asked', async t => {
+  // below a coat roughness of 0.25 a third of the first bounces go to the coat, above it a few percent do; 0.249 and 0.251 look alike
+  for (const [what, body] of [['on paint', ''], ['on something light enters', '.scatter({ depth: mm(2), tint: "#ffe0b0" })']]) {
+    const at = (r: number) => `s.put("ball", shape.sphere(cm(5)).of(matter("c").color("#c08040").rough(0.6)${body}.coat({ weight: 1, rough: ${r} }))); s.put("l", light.sphere(cm(4)).power(watt(30)).at(cm(20), cm(30), cm(30)).hidden()); s.sky({ top: "#ffffff", horizon: "#808080", ground: "#404040", power: 0.5 }); s.look({ exposure: 1 }); s.camera(c => c.lens(mm(50), 16).at(0, 0, cm(40)).look([0, 0, 0]));`;
+    const on = (x: number, y: number) => Math.hypot(x - 48, y - 32) < 15, a = mean(await shot(at(0.249), 512), on), b = mean(await shot(at(0.251), 512, 2), on), d = pct(a, b);
+    t.diagnostic(`${what}: ${show(d)}`); assert.ok(d.every(x => Math.abs(x) < 0.01), show(d));
+  }
+});

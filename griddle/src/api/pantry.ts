@@ -1,6 +1,6 @@
 // pantry.ts — ready-made matter, food and dishes, written as a scene module: everything here could be in a user's file
 export const PANTRY_SOURCE = `import { asset, shape, matter, light, watt, fbm, noise, cells, mix, rgb, smoothstep, clamp, length, dot, mm, cm, degC, group, scatter, settlePile } from "griddle";
-import { specks, stripes } from "griddle/patterns";
+import { specks, weave } from "griddle/patterns";
 
 // ---------------------------------------------------------------- a place to put things
 export const paper = matter("paper").color("#d9d4ca").rough(0.95);
@@ -63,11 +63,39 @@ export const batter = matter("pancake").color(p => {
   return mix(brown, rgb("#8a4a18"), smoothstep(0.66, 1.0, heat)) * (1 - 0.3 * pore);
 }).rough(0.62).scatter({ depth: mm(2.2), tint: "#fffaf0" }).bump(p => mm(0.2) * fbm(p, { size: mm(2.4), octaves: 3 }) - mm(0.4) * smoothstep(0.25, 0.65, noise(p / mm(1.7))));
 
+/** the face of a real one: it lay on the pan in places and hung over bubbles in others, so browning comes in islands with
+ *  hard edges, drawn into arcs where the batter spread. heat -0.3 is pale, 0.3 nearly burnt. syrup is a film's level in mm */
+export const griddled = ({ seed = 0, heat = 0, syrup = null } = {}) => {
+  const touch = p => { // how firmly it lay on the pan
+    const q = [p.x + seed * 0.31, seed * 0.17, p.z - seed * 0.23], r = length(p.xz) + 0.0001;
+    const drawn = q + mm(11) * [noise(q / mm(26)), 0, noise(q / mm(26) + 7)];
+    const arcs = noise([r / mm(5.2) + 2.2 * noise(q / mm(30)), 1.5 * p.x / r, 1.5 * p.z / r + seed]);
+    return 0.62 * fbm(drawn, { size: mm(21), octaves: 5 }) + 0.42 * arcs + 0.16 * fbm(q, { size: mm(3.2), octaves: 3 });
+  };
+  const face = p => smoothstep(0.62, 0.9, Math.abs(p.n.y) + 0.12 * fbm(p + seed, { size: mm(9), octaves: 3 }));
+  const skin = matter("griddled").color(p => {
+    const up = face(p), t = touch(p) + heat;
+    const crumb = mix(rgb("#f6e2ae"), rgb("#eccb84"), 0.5 + 0.7 * fbm(p, { size: mm(8), octaves: 3 }));
+    const gold = mix(rgb("#f3cb74"), rgb("#e09a35"), smoothstep(-0.42, 0.02, t));
+    const rust = mix(gold, rgb("#a9501a"), smoothstep(-0.02, 0.1, t));
+    const dark = mix(rust, rgb("#6a2a10"), smoothstep(0.13, 0.36, t + 0.12 * noise(p / mm(0.9))));
+    const pore = smoothstep(0.32, 0.6, noise(p / mm(1.9) + seed)) * (1 - up);
+    return mix(crumb * (1 - 0.28 * pore), dark, up);
+  }).rough(p => mix(0.6, 0.45, smoothstep(0.0, 0.3, touch(p) + heat)))
+    .scatter({ depth: mm(1.7), tint: "#fff3d8" })
+    .bump(p => {
+      const up = face(p), crust = smoothstep(0.0, 0.25, touch(p) + heat);
+      const wrinkle = Math.abs(noise(p / mm(1.5) + seed)) + 0.5 * Math.abs(noise(p / mm(0.7) - seed));
+      return mm(0.16) * fbm(p, { size: mm(4), octaves: 3 }) - mm(0.2) * up * crust * wrinkle - mm(0.3) * (1 - up) * smoothstep(0.32, 0.6, noise(p / mm(1.9) + seed));
+    });
+  return syrup === null ? skin : skin.wet({ level: p => mm(syrup) + mm(0.5) * fbm([p.x + seed, 0.3 * p.y, p.z], { size: mm(30), octaves: 2 }) + mm(0.12) * noise(p / mm(5) - seed) + mm(0.25) * (p.n.y - 1), tint: "#cf7d22", at: mm(2.4) });
+};
+
 /** bend a shape by a sag given as a polynomial over its disc: 15 numbers, in the order settle.ts makes them */
 const bent = (s, c, r, most) => {
   const [a, b0, b1, c0, c1, c2, d0, d1, d2, d3, e0, e1, e2, e3, e4] = c;
   return s.warp(p => {
-    const u = clamp(p.x / r, -1.15, 1.15), v = clamp(p.z / r, -1.15, 1.15);
+    const k = Math.max(r, length(p.xz) / 1.03), u = p.x / k, v = p.z / k; // past the rim the sag stays what it was at the rim
     const w = a + b0 * u + b1 * v + u * (c0 * u + c1 * v) + c2 * v * v + u * u * (d0 * u + d1 * v) + v * v * (d2 * u + d3 * v)
       + u * u * (e0 * u * u + e1 * u * v + e2 * v * v) + v * v * (e3 * u * v + e4 * v * v);
     return [p.x, p.y - w, p.z];
@@ -77,10 +105,12 @@ const bent = (s, c, r, most) => {
 export const settle = (pile, o) => settlePile(pile.items, { density: 480, stiffness: 9000, ...o, bend: bent }).group;
 
 /** a griddle cake: uneven outline, soft shoulders, a side creased in layers where the batter rose, a droop at the rim */
-export const pancake = asset("pancake", ({ radius, thick, droop, crease, seed }) => shape.field(p => {
+export const pancake = asset("pancake", ({ radius, thick, droop, crease, lobes, seed, of }) => shape.field(p => {
   const wob = noise([p.x / mm(38) + seed * 3.7, seed * 1.3, p.z / mm(38)]);
   const lump = fbm([p.x + seed, p.y, p.z], { size: mm(21), octaves: 2 });
-  const r = length(p.xz), u = clamp(r / radius, 0, 1.2);
+  const far = length(p.xz) + 0.0001, c = p.x / far, s = p.z / far; // the outline: poured by hand, so an oval with lobes
+  const r = far / (1 + lobes * smoothstep(0.25, 0.8, far / radius) * (0.3 * noise([c * 0.8 + seed * 2.3, s * 0.8, seed * 0.7]) + 0.14 * noise([c * 2.4, s * 2.4 + seed, 4.4]) + 0.05 * noise([c * 6, s * 6, seed * 1.9])));
+  const u = clamp(r / radius, 0, 1.2);
   const half = thick * 0.5 * (1 + 0.16 * wob - 0.1 * u * u), round = thick * 0.4;
   const y = p.y + droop * u * u * u * (1 + wob);
   const qx = r - (radius * (1 + 0.055 * wob) - round), qy = Math.abs(y) - (half - round);
@@ -91,10 +121,21 @@ export const pancake = asset("pancake", ({ radius, thick, droop, crease, seed })
   const line = (y - thick * 0.13 * wob - mm(1.2) * noise([p.x / mm(12), seed, p.z / mm(12)])) / mm(0.9);
   const split = Math.exp(-line * line) * smoothstep(-0.1, 0.5, noise([p.x / mm(24), seed * 2.9, p.z / mm(24)]));
   return d + mm(0.9) * lump + crease * side * (mm(1.0) * layer + mm(1.9) * split);
-}, radius * 2.3, thick * 1.7 + droop * 2, radius * 2.3).of(batter), { radius: mm(58), thick: mm(19), droop: mm(1.5), crease: 1, seed: 0 });
+}, radius * (2.3 + 0.7 * lobes), thick * 1.7 + droop * 2, radius * (2.3 + 0.7 * lobes)).of(of), { radius: mm(58), thick: mm(19), droop: mm(1.5), crease: 1, lobes: 0, seed: 0, of: batter });
 
 export const butterMatter = matter("butter").color("#fbeebb").rough(0.32).scatter({ depth: mm(2.6), tint: "#fff6d6" }).coat({ weight: 0.35, rough: 0.2 });
 export const butter = asset("butter", ({ w, h, d }) => shape.box(w, h, d, mm(3)).displace(p => mm(0.5) * noise(p / mm(9))).of(butterMatter), { w: mm(30), h: mm(10), d: mm(26) });
+
+/** a pat that has begun to melt: slumped, soft-edged, sitting in its own puddle */
+export const meltingButter = asset("melting butter", ({ w, h, seed }) => shape.box(w, h, w * 0.86, h * 0.42)
+  .blend(shape.cylinder(w * 0.62, mm(2.4), mm(1)).at(w * 0.05, -h * 0.42, w * 0.04), h * 1.1)
+  .displace(p => mm(1.5) * noise(p / mm(12) + seed) + mm(0.45) * noise(p / mm(4.5) - seed))
+  .of(matter("melting butter").color("#fdf0c4").rough(0.3).scatter({ depth: mm(3), tint: "#fff8e0" }).coat({ weight: 1, rough: 0.07 })), { w: mm(25), h: mm(10), seed: 1 });
+/** cloth with real threads: raised where they cross on top, slubbed, and a little uneven in colour */
+export const tablecloth = matter("tablecloth").color(p => {
+  const slub = 0.5 + 0.6 * noise([p.x / mm(38), 0, p.z / mm(1.5)]) + 0.5 * noise([p.x / mm(1.5), 0, p.z / mm(38)]);
+  return mix(rgb("#b9b1a0"), rgb("#ebe6da"), clamp(0.25 + 0.55 * weave(p, mm(0.85)) + 0.35 * slub, 0, 1));
+}).rough(0.95).sheen({ weight: 0.2 }).bump(p => mm(0.22) * weave(p, mm(0.85)) + mm(0.12) * noise([p.x / mm(20), 0, p.z / mm(1.6)]));
 
 export const whippedMatter = matter("whipped butter").color("#fdf6e3").rough(0.5).scatter({ depth: mm(2), tint: "#fffaf0" });
 /** a scoop: smooth where the spoon pressed, torn everywhere else */
