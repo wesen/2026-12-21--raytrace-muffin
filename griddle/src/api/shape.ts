@@ -255,12 +255,19 @@ function dropGap(items: ShapeImpl[], onto: ShapeImpl[]): number {
 
 const prim = (op: string, args: Arg[], box: Box): Shape => wrap(new ShapeImpl({ op, args, kids: [], box }));
 export const shape = guard({
+  /** a ball around the origin */
   sphere: (r: number) => prim('sphere', [metres('the radius', r)], cube(r, r, r)),
+  /** width, height and depth, and how far the edges are rounded */
   box: (w: number, h: number, d: number, round = 0) => { [w, h, d].forEach((x, i) => metres(['the width', 'the height', 'the depth'][i], x, 20)); return prim('box', [w, h, d, Math.min(round, Math.min(w, h, d) / 2.01)], cube(w / 2, h / 2, d / 2)); },
+  /** standing upright */
   cylinder: (r: number, h: number, round = 0) => prim('cylinder', [metres('the radius', r), metres('the height', h), Math.min(round, h / 2.01, r / 1.01)], cube(r, h / 2, r)),
+  /** an upright cylinder with half a ball on each end; h is the length between the balls */
   capsule: (r: number, h: number) => prim('capsule', [metres('the radius', r), metres('the height', h)], cube(r, h / 2 + r, r)),
+  /** a lying ring: from the middle to the middle of the tube, and the radius of the tube */
   torus: (R: number, r: number) => prim('torus', [metres('the ring', R), metres('the thickness', r)], cube(R + r, r, R + r)),
+  /** an upright cone, cut off at the top: the radius at the bottom and at the top */
   cone: (bottom: number, top: number, h: number, round = 0) => { const r = Math.max(metres('the bottom radius', bottom), metres('the top radius', top)); return prim('cone', [bottom, top, metres('the height', h), Math.min(round, h / 2.01, bottom / 1.01, top / 1.01)], cube(r, h / 2, r)); },
+  /** an upright column with so many sides */
   prism: (sides: number, r: number, h: number, round = 0) => prim('prism', [sides, metres('the radius', r), metres('the height', h), round], cube(r, h / 2, r)),
   /** a profile [[radius, height], …] turned around the vertical */
   lathe: (points: number[][], thick: number) => { const r = Math.max(...points.map(p => p[0])) + thick / 2, y = points.map(p => p[1]); return prim('lathe', [points, metres('the thickness', thick)], [[-r, Math.min(...y) - thick / 2, -r], [r, Math.max(...y) + thick / 2, r]]); },

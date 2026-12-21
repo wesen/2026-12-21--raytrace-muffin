@@ -11,13 +11,15 @@ export function reference() {
     for (let i = 0; i < lines.length; i++) {
       const c = /^export class (\w+)/.exec(lines[i]); if (c) cls = c[1]; if (/^}/.test(lines[i])) cls = '';
       const m = /^  (?:get )?([a-z]\w*)(?:<[^>]*>)?(\(.*?\))?: ([\w<>[\]| ]+) \{/.exec(lines[i]); const f = /^export (?:const|function) (\w+)(?:<.*?>)?(?: = )?(\(.*?\))/.exec(lines[i]);
-      const doc = []; for (let j = i - 1; j >= 0 && /^\s*(\/\*\*|\*)/.test(lines[j]); j--) doc.unshift(lines[j].replace(/^\s*(\/\*\*|\*\/|\*)\s?/, '').replace(/\*\/\s*$/, '').trim());
+      const doc = []; for (let j = i - 1; j >= 0 && /^\s*(\/\*\*|\*)/.test(lines[j]) && !/\*\/\s*\S/.test(lines[j]) && !(doc.length && /\*\/\s*$/.test(lines[j])); j--) doc.unshift(lines[j].replace(/^\s*(\/\*\*|\*\/|\*)\s?/, '').replace(/\*\/\s*$/, '').trim());
       const text = doc.join(' '); if (/@internal/.test(text) || /@internal/.test(lines[i])) continue;
       if (cls && m && !m[1].startsWith('_') && m[1] !== 'constructor') out.push({ on: { JetImpl: 'a jet', LiquidImpl: 'liquid', LightImpl: 'light', MatterImpl: 'matter', ShapeImpl: 'shape', GroupImpl: 'group', CameraBuilder: 'camera', SceneBuilder: 'scene' }[cls] ?? on, name: m[1], args: m[2] ?? '', text });
       else if (!cls && f && text) out.push({ on: 'griddle', name: f[1], args: f[2], text });
     }
     if (file === 'scene') { cls = ''; let inside = '', said = ''; for (const l of lines) { const c = /^class CameraBuilder/.exec(l); if (c) inside = 'camera'; if (/^}/.test(l)) inside = ''; const m = /^  (\w+)(\(.*?\)): this/.exec(l); if (inside && m) out.push({ on: 'camera', name: m[1], args: m[2], text: said }); said = /^  \/\*\* (.*) \*\/$/.exec(l)?.[1] ?? ''; } }
   }
+  // what shape.… and light.… start from: the entries of one object, each with its comment above it
+  for (const file of ['shape', 'light']) for (const m of readFileSync(`src/api/${file}.ts`, 'utf8').split(`export const ${file} = guard({`)[1].split(`\n}, '${file}')`)[0].matchAll(/(?:\/\*\* (.*?) \*\/\n)?  (\w+): (\(.*?\))(?:: [\w[\]]+)? =>/g)) out.push({ on: `${file}.…`, name: m[2], args: m[3], text: m[1] ?? '' });
   // the two modules written as scenes: what each thing is, and what it can be told
   for (const file of ['pantry', 'patterns']) {
     const src = readFileSync(`src/api/${file}.ts`, 'utf8');

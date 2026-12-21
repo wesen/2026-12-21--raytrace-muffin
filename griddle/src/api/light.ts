@@ -18,6 +18,7 @@ export class LightImpl {
   kind: 'sphere' | 'panel'; r: number; w: number; h: number; T: number; tint: P3 | null; P: number; pos: P3; target: P3; shown: boolean;
   constructor(o: Partial<LightImpl> & { kind: 'sphere' | 'panel' }) { this.kind = o.kind; this.r = o.r ?? 0.05; this.w = o.w ?? 0.5; this.h = o.h ?? 0.5; this.T = o.T ?? 5500; this.tint = o.tint ?? null; this.P = o.P ?? 10; this.pos = o.pos ?? [0, 1, 0]; this.target = o.target ?? [0, 0, 0]; this.shown = o.shown ?? true; }
   /** @internal */ _with(o: Partial<LightImpl>): Light { return guard(new LightImpl({ ...(this as any), ...o }), 'a light'); }
+  /** its colour as a temperature: candle 1900, bulb 2700, noon 5500, shade 7500 */
   kelvin(T: number): Light { return this._with({ T, tint: null }); }
   /** the colour of the light, instead of a temperature */
   color(rgb: number[]): Light { return this._with({ tint: rgb as P3 }); }
@@ -33,7 +34,10 @@ export class LightImpl {
 }
 export type Light = LightImpl;
 export const light = guard({
+  /** a glowing ball */
   sphere: (r: number): Light => guard(new LightImpl({ kind: 'sphere', r }), 'a light'),
+  /** a glowing rectangle, a window for example; aim() turns it */
   panel: (w: number, h: number): Light => guard(new LightImpl({ kind: 'panel', w, h }), 'a light'),
+  /** several lamps: (i, r) => a lamp, where r gives random numbers */
   many: (n: number, f: (i: number, r: Rng) => Light, seed = 1): Light[] => Array.from({ length: n }, (_, i) => f(i, rng(seed * 7919 + i))),
 }, 'light');

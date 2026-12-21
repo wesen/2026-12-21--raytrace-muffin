@@ -41,6 +41,11 @@ export function callSite(): { line: number; col: number; file: string } | null {
   const m = /\(?((?:[\w-]+)\.scene\.js):(\d+):(\d+)\)?/.exec(stack);
   return m ? { file: m[1], line: +m[2] - 2, col: +m[3] } : null;
 }
+/** settings by name; a misspelt one is an error, never silence. known: their names, with spaces between */
+export function settings(what: string, known: string, o: object): void {
+  const names = known.split(' ');
+  for (const k of Object.keys(o)) if (!names.includes(k)) { const s = near(k, names); throw new Griddled({ code: 'no-setting', message: `${what} has no setting "${k}"${s ? `: did you mean "${s}"?` : ''}`, hint: s ? undefined : `it has: ${names.join(', ')}`, ...callSite() }); }
+}
 /** a proxy that turns a misspelled verb into a problem at the caller's line */
 export function guard<T extends object>(target: T, what: string): T {
   return new Proxy(target, {

@@ -8,7 +8,7 @@ import { LiquidImpl } from './liquid.ts';
 import type { Liquid } from './liquid.ts';
 import { rng } from './random.ts';
 import type { Rng } from './random.ts';
-import { Griddled, callSite, guard, near } from '../problem.ts';
+import { Griddled, callSite, guard, near, settings } from '../problem.ts';
 import type { Problem } from '../problem.ts';
 import { parseColor } from '../lang/builtins.ts';
 
@@ -22,10 +22,6 @@ export interface SceneData {
   camera: Camera; sky: Sky; look: Look; seconds: number; show: number; problems: Problem[]; names: string[];
 }
 type Thing = Shape | Group | Light | Light[] | Liquid;
-/** settings by name; a misspelt one is an error, never silence */
-function settings<T extends object>(what: string, known: T, o: Partial<T>): void {
-  for (const k of Object.keys(o)) if (!(k in known)) { const s = near(k, Object.keys(known)); throw new Griddled({ code: 'no-setting', message: `${what} has no setting "${k}"${s ? `: did you mean "${s}"?` : ''}`, hint: s ? undefined : `it has: ${Object.keys(known).join(', ')}`, ...callSite() }); }
-}
 /** warnings from functions that do not know the scene they run in, such as scatter */
 let building: SceneBuilder | null = null;
 const warn = (p: Omit<Problem, 'severity'>) => building?._d.problems.push({ severity: 'warning', ...p, ...callSite() });
@@ -44,7 +40,7 @@ class CameraBuilder {
   /** the point that is sharp */
   focus(p: P3 | { center: P3 }): this { this.focused = true; this.c.focus = Array.isArray(p) ? p : p.center; return this; }
   /** stand where the thing fills this share of the picture, and focus on its front. turn: around it, up: above it, in radians */
-  frame(what: Solid | Solid[], o: { turn?: number; up?: number; fill?: number } = {}): this { settings('frame', { turn: 0, up: 0, fill: 0 }, o); this.framed = { what: Array.isArray(what) ? what : [what], turn: 0, up: 0.35, fill: 0.6, ...o }; return this; }
+  frame(what: Solid | Solid[], o: { turn?: number; up?: number; fill?: number } = {}): this { settings('frame', 'turn up fill', o); this.framed = { what: Array.isArray(what) ? what : [what], turn: 0, up: 0.35, fill: 0.6, ...o }; return this; }
   framed: { what: Solid[]; turn: number; up: number; fill: number } | null = null;
   /** @internal done last, when the lens is known */
   _settle(): void {
@@ -75,9 +71,9 @@ export class SceneBuilder {
     return value as T;
   }
   /** a slider. Inside the scene it is just its value */
-  range(name: string, o: { min: number; max: number; value: number; step?: number; log?: boolean; unit?: string; about?: string }): number { return this._knob({ name, kind: 'range', initial: o.value, ...o } as any); }
+  range(name: string, o: { min: number; max: number; value: number; step?: number; log?: boolean; unit?: string; about?: string }): number { settings('range', 'min max value step log unit about', o); return this._knob({ name, kind: 'range', initial: o.value, ...o } as any); }
   /** a knob for a whole number */
-  count(name: string, o: { min: number; max: number; value: number; about?: string }): number { return this._knob({ name, kind: 'count', initial: o.value, step: 1, ...o } as any); }
+  count(name: string, o: { min: number; max: number; value: number; about?: string }): number { settings('count', 'min max value about', o); return this._knob({ name, kind: 'count', initial: o.value, step: 1, ...o } as any); }
   /** a knob for a colour */
   color(name: string, value: string, about?: string): string { parseColor(value); return this._knob({ name, kind: 'color', initial: value, about }); }
   /** a knob that is on or off */
@@ -104,11 +100,11 @@ export class SceneBuilder {
   /** the point that appears at (x, y) in the picture, `far` metres away: x from -1 (left edge) to 1, y upwards on the same scale. Call it after camera() */
   inView(x: number, y: number, far: number): P3 { const c = this._d.camera, A = axes(c.pos, c.look), t = 0.018 / c.focal; return c.pos.map((v, i) => v + far * (A.z[i] + t * (x * A.x[i] + y * A.y[i]))) as P3; }
   /** the light from all around: { top, horizon, ground, power } */
-  sky(o: { top?: string; horizon?: string; ground?: string; power?: number }): void { settings('sky', this._d.sky as any, o); const s = this._d.sky; this._d.sky = { top: o.top ? parseColor(o.top) : s.top, horizon: o.horizon ? parseColor(o.horizon) : s.horizon, ground: o.ground ? parseColor(o.ground) : s.ground, power: o.power ?? s.power }; }
+  sky(o: { top?: string; horizon?: string; ground?: string; power?: number }): void { settings('sky', 'top horizon ground power', o); const s = this._d.sky; this._d.sky = { top: o.top ? parseColor(o.top) : s.top, horizon: o.horizon ? parseColor(o.horizon) : s.horizon, ground: o.ground ? parseColor(o.ground) : s.ground, power: o.power ?? s.power }; }
   /** how the picture is taken: { exposure, ev, tone: film | agx | plain, warm, grain, vignette, bounces, caustics: auto | photons | path | off } */
-  look(o: Partial<Look>): void { settings('look', this._d.look, o); Object.assign(this._d.look, o); }
+  look(o: Partial<Look>): void { settings('look', Object.keys(this._d.look).join(' '), o); Object.assign(this._d.look, o); }
   /** how long the liquid runs, and the moment to show first */
-  clock(o: { seconds: number; show?: number }): void { settings('clock', { seconds: 0, show: 0 }, o); this._d.seconds = o.seconds; this._d.show = o.show ?? o.seconds; }
+  clock(o: { seconds: number; show?: number }): void { settings('clock', 'seconds show', o); this._d.seconds = o.seconds; this._d.show = o.show ?? o.seconds; }
   /** one line about the scene, shown in the gallery */
   about(text: string): void { this._d.about = text; }
 }
@@ -143,7 +139,7 @@ export const row = (n: number, step: number, f: (x: number, i: number, u: number
 /** n places on a circle: f(x, z, angle, i) */
 export const around = (n: number, r: number, f: (x: number, z: number, a: number, i: number) => Solid): Group => group(Array.from({ length: n }, (_, i) => { const a = (2 * Math.PI * i) / n; return f(r * Math.sin(a), r * Math.cos(a), a, i); }));
 /** n things strewn over something, not touching each other or `avoid`. Says so when there is no room for all of them */
-export function scatter(n: number, o: { on: Shape | Group; avoid?: Shape | Group | (Shape | Group)[]; from?: number; to?: number; around?: number[]; seed?: number }, f: (i: number, r: Rng) => Shape): Group {
+export function scatter(n: number, o: { on: Shape | Group; avoid?: Shape | Group | (Shape | Group)[]; from?: number; to?: number; around?: number[]; seed?: number }, f: (i: number, r: Rng) => Shape): Group { settings('scatter', 'on avoid from to around seed', o);
   const items: Shape[] = [], c = o.around ?? [0, 0], r = rng((o.seed ?? 1) * 104729);
   const avoid = o.avoid ? (Array.isArray(o.avoid) ? o.avoid : [o.avoid]).flatMap(a => a._solids()) : [];
   const half = (s: ShapeImpl) => Math.max(s.box[1][0] - s.box[0][0], s.box[1][2] - s.box[0][2]) / 2;

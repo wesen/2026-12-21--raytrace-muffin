@@ -8,7 +8,7 @@ import type { V } from '../lang/ir.ts';
 import type { Ty } from '../lang/ops.ts';
 import { gradient } from '../lang/grad.ts';
 import { parseColor } from '../lang/builtins.ts';
-import { Griddled, callSite, guard } from '../problem.ts';
+import { Griddled, callSite, guard, settings } from '../problem.ts';
 
 export type Field = number | string | number[] | Function;
 export interface Doc { about?: string; see?: string[] }
@@ -37,16 +37,17 @@ export class MatterImpl {
   /** index of refraction, for how strongly a plain surface mirrors: 1.5 for most things */
   ior(n: number): Matter { return this._set({ ior: n }); }
   /** a clear glossy layer on top: glaze, varnish, a wet surface */
-  coat(o: { weight?: Field; rough?: Field } = {}): Matter { return this._set({ coat: unit('coat weight', o.weight ?? 1), coatRough: unit('coat rough', o.rough ?? 0.05) }); }
+  coat(o: { weight?: Field; rough?: Field } = {}): Matter { settings('coat', 'weight rough', o); return this._set({ coat: unit('coat weight', o.weight ?? 1), coatRough: unit('coat rough', o.rough ?? 0.05) }); }
   /** the soft rim of cloth, peach skin and dust */
-  sheen(o: { color?: Field; weight?: Field } = {}): Matter { return this._set({ sheen: unit('sheen weight', o.weight ?? 0.5), sheenColor: o.color ?? '#ffffff' }); }
+  sheen(o: { color?: Field; weight?: Field } = {}): Matter { settings('sheen', 'color weight', o); return this._set({ sheen: unit('sheen weight', o.weight ?? 0.5), sheenColor: o.color ?? '#ffffff' }); }
   /** a thin film's rainbow; nm is its thickness, about 200 to 800 */
   film(nm: Field): Matter { return this._set({ film: nm }); }
   /** light goes in, wanders about `depth` metres, and comes out elsewhere: crumb, wax, milk, skin */
-  scatter(o: { depth: Field; tint?: Field }): Matter { return this._set({ depth: o.depth, inside: o.tint ?? this.look.color }); }
+  scatter(o: { depth: Field; tint?: Field }): Matter { settings('scatter', 'depth tint', o); return this._set({ depth: o.depth, inside: o.tint ?? this.look.color }); }
   /** see-through. White light has the colour `tint` after travelling `at` metres. `abbe` splits it into colours: crown
    *  glass 59, flint glass 36, diamond 55 but with ior 2.42; smaller spreads more, and 0 leaves it out */
   clear(o: { ior?: number; tint?: Field; at?: number; abbe?: number } = {}): Matter {
+    settings('clear', 'ior tint at abbe', o);
     if (o.tint && !o.at) throw new Griddled({ code: 'tint-where', message: 'a tint needs a depth: after how much of it does white light have this colour?', hint: 'clear({ tint: "#f0a42a", at: mm(2) })', ...callSite() });
     return this._set({ clear: true, ior: o.ior ?? 1.5, tint: o.tint ?? '#ffffff', tintAt: o.at ?? 1, abbe: o.abbe ?? 0, rough: this.look.rough === BASE.rough ? 0 : this.look.rough });
   }
@@ -56,9 +57,9 @@ export class MatterImpl {
   bump(f: Function): Matter { return this._set({ bump: f }); }
   /** a film of liquid lying on it. level: p => height in metres, on the same scale as bump, so it fills the hollows, leaves
    *  the crests dry and ends in a real edge. White light has the colour `tint` after `at` metres of it */
-  wet(o: { level: Function | number; tint?: Field; at?: number }): Matter { return this._set({ wet: o.level, wetTint: o.tint ?? '#ffffff', wetAt: o.at ?? 0.01 }); }
+  wet(o: { level: Function | number; tint?: Field; at?: number }): Matter { settings('wet', 'level tint at', o); return this._set({ wet: o.level, wetTint: o.tint ?? '#ffffff', wetAt: o.at ?? 0.01 }); }
   /** how it moves: kg/m³ and Pa·s (water 0.001, oil 0.08, syrup 0.8, honey 10); viscosity may be T => …, in kelvin */
-  flow(o: { density?: number; viscosity: number | Function }): Matter { return guard(new MatterImpl(this.name, this.look, { density: o.density ?? 1000, viscosity: o.viscosity }, this.docs), 'a matter'); }
+  flow(o: { density?: number; viscosity: number | Function }): Matter { settings('flow', 'density viscosity', o); return guard(new MatterImpl(this.name, this.look, { density: o.density ?? 1000, viscosity: o.viscosity }, this.docs), 'a matter'); }
   /** what the reference says about it */
   doc(d: Doc): Matter { return guard(new MatterImpl(this.name, this.look, this.flowing, { ...this.docs, ...d }), 'a matter'); }
 
@@ -70,6 +71,7 @@ export class MatterImpl {
   through(d: number): number[] { const t = this.look.tint; const c = typeof t === 'string' ? parseColor(t) : (t as number[]); return c.map(x => Math.max(x, 1e-3) ** (d / this.look.tintAt)); }
 }
 export type Matter = MatterImpl;
+/** what a thing is made of, to be described with the verbs of matter: matter("clay").color("#c77b4a").rough(0.6) */
 export const matter = (name: string): Matter => guard(new MatterImpl(name), 'a matter');
 
 function unit(what: string, x: Field): Field {
