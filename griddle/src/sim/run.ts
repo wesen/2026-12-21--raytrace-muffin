@@ -15,6 +15,10 @@ export interface Plan {
   key: string; dim: [number, number, number]; lo: number[]; hi: number[]; h: number; dt: number; perFrame: number; frames: number;
   particles: Float32Array; n: number; mu: number; rho: number; c: number; vmax: number; problems: Problem[];
 }
+/** How many cells a pressure wave may cross in a step. Every check holds up to 1.1, except the speed of a film, which moves
+ *  slowly with it: over several positions of the wall between grid points, 0.5 is on average as right as 0.3 or better, and
+ *  its worst case is better at every cell size tried (scripts/sweep-film.ts) */
+export const TUNE = { courant: 0.5 };
 const G = 9.81, MAX_PARTICLES = 600_000, MAX_CELLS = 6_000_000;
 
 export function plan(d: SceneData, a: Assembled): Plan | null {
@@ -37,7 +41,7 @@ export function plan(d: SceneData, a: Assembled): Plan | null {
   // ---- how fast: a stiff but not rigid liquid. Pressure waves must cross less than a cell each step
   const drop = hi[1] - lo[1], v0 = Math.max(0, ...L.jets.flatMap(j => T.map(t => j._at(t).v)), ...L.fills.map(q => Math.hypot(...q.v)));
   const vmax = Math.sqrt(v0 * v0 + 2 * G * drop), c = Math.min(25, Math.max(5, 7 * vmax));
-  const dt0 = Math.min((0.3 * h) / (c + vmax), mu > 0 ? (0.1 * h * h * rho) / mu : 1), perFrame = Math.ceil(1 / FPS / dt0), dt = 1 / FPS / perFrame;
+  const dt0 = Math.min((TUNE.courant * h) / (c + vmax), mu > 0 ? (0.1 * h * h * rho) / mu : 1), perFrame = Math.ceil(1 / FPS / dt0), dt = 1 / FPS / perFrame;
   // ---- the particles, each with the step it is born on
   const out: number[] = [], vol = h ** 3 / PER_CELL, r = rng(4242), total = seconds;
   const push = (p: number[], birth: number, v: number[]) => { out.push((p[0] - org[0]) / h, (p[1] - org[1]) / h, (p[2] - org[2]) / h, birth, v[0], v[1], v[2], 0, ...new Array(12).fill(0)); };

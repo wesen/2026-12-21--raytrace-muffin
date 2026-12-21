@@ -5,12 +5,13 @@ import { load } from '../src/api/index.ts';
 import { nodeEngine } from '../src/node.ts';
 import { reference } from '../src/sim/reference.ts';
 import { PER_CELL } from '../src/sim/liquid.ts';
-import { LiquidRun } from '../src/sim/run.ts';
+import { LiquidRun, TUNE } from '../src/sim/run.ts';
 import { Hand, readBuffer } from '../src/sim/hand.ts';
 
 const HEAD = 'import { scene, shape, liquid, matter, mm, cm, ml } from "griddle";\nimport { syrup, water } from "griddle/pantry";\n';
 const e = await nodeEngine(); e.resize(16, 16);
 // SOLVER=hand runs the same checks on the solver written by hand
+if (process.env.COURANT) TUNE.courant = +process.env.COURANT;
 const BY = process.env.SOLVER === 'hand' ? 'hand' : 'compiled';
 async function run(body: string, frames: number, by: 'compiled' | 'hand' = BY) {
   e.run?.destroy(); e.run = null; // equal scenes would otherwise keep, and continue, the previous run
