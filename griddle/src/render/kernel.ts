@@ -479,6 +479,10 @@ fn radiance(ro0: vec3f, rd0: vec3f) -> Sample {
     if (dot(n, rd) > 0.0) { if (h.t < 1e-6) { break; } n = -n; }
     var M = matter(h.obj, p, n);
     if (any(M.bumpg != vec3f(0.0))) { var g = M.bumpg; if (h.obj != LIQ) { g = dirWorld(OBJ[h.obj], g); } let q = normalize(n - (g - n * dot(g, n))); if (dot(q, rd) < 0.0) { n = q; } }
+    // What a glaze mirrors onto something matt is soft by the time it gets there. A lamp in it is found one time in 17 and is very
+    // bright: that was all the grain on plate and marble. So from the second bounce on a glaze is rougher, and lamps are found by
+    // asking them. Not metal, which throws caustics, and not in plain path tracing, which the tests measure against
+    if (landed && straight && M.metal < 0.5) { M.coatRough = max(M.coatRough, 0.45); M.rough = max(M.rough, 0.45); }
     if (!guides) { out.alb = see * max(mix(M.color, vec3f(0.6), 0.0), vec3f(0.02)); out.n = n; out.depth = dist; guides = true; }
     out.L += min(beta * M.glow * 2.0, vec3f(select(U.skyG.w, 1e6, b == 0)));
     if (b >= i32(U.skyT.w)) { break; }

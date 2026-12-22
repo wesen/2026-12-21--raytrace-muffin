@@ -45,7 +45,7 @@ user asked for frequent posts, and the more frequent the better: a rough picture
 - Advance liquids with `await engine.reach(t)`, one frame at a time, never with one long `seek`.
 - To see what a liquid does, use `scripts/inspect.ts <scene> --by speed|distance|age [--cut z=0.01] [--surface]`: particles, cells
   and surface in 30 ms, without tracing light. The workbench has the same view.
-- Useful: `scripts/render.ts` (one scene), `scripts/presets.ts '<regex>' [--check]` (presets and thumbnails),
+- Useful: `scripts/render.ts` (one scene), `scripts/hero.ts` (a long render that takes turns on the GPU by itself: start it without `lockf`), `scripts/presets.ts '<regex>' [--check]` (presets and thumbnails),
   `scripts/browser.ts` (the workbench in headless Chrome), `scripts/stages.ts` (where the time goes).
 - A new verb or pantry item needs a one-line `/** … */` comment. The workbench's reference and completions are made from it.
 - A new preset needs a first line `// Group: what it shows` and a thumbnail from `scripts/presets.ts`.

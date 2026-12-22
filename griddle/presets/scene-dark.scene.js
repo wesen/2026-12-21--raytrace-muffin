@@ -26,7 +26,7 @@ export default scene("stack in the dark", s => {
   const cloth = matter("napkin").color("#4a4658").rough(0.95).sheen({ weight: 0.4 }), fold = (w, h, d, k) => shape.box(mm(w), mm(h), mm(d), mm(9)).displace(p => mm(9) * noise([p.x / mm(34) + k, p.y / mm(50), p.z / mm(30)]) + mm(3) * noise(p / mm(13) + k)).of(cloth);
   s.put("napkin", group([fold(120, 26, 90, 1).spin(0.5).at(mm(138), mm(13), mm(176)), fold(90, 60, 70, 4).spin(-0.3).at(mm(178), mm(30), mm(-96))]));
   // a narrow light behind, for bright edges on whatever is clear
-  s.put("edge", light.panel(cm(10), cm(80)).kelvin(5200).power(watt(4)).at(cm(62), cm(40), cm(-58)).aim([0, cm(14), 0]).hidden());
+  s.put("edge", light.panel(cm(22), cm(80)).kelvin(5200).power(watt(5)).at(cm(62), cm(40), cm(-58)).aim([0, cm(14), 0]).hidden());
   s.sky({ top: wall, horizon: wall, ground: wall, power: 1.1 });
   s.look({ tone: "plain", exposure: 0.62, bounces: 14 });
   s.camera(c => c.lens(mm(168), 6.3).at(0, cm(20.5), cm(110)).look([0, cm(10.8), 0]).focus([0, cm(9), mm(70)]));
