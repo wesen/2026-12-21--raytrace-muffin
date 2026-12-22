@@ -1,5 +1,5 @@
 // pantry.ts — ready-made matter, food and dishes, written as a scene module: everything here could be in a user's file
-export const PANTRY_SOURCE = `import { asset, shape, chart, matter, light, watt, fbm, noise, cells, mix, rgb, smoothstep, clamp, length, dot, mm, cm, ml, degC, group, scatter, deg, settlePile, flow, bare, pieces } from "griddle";
+export const PANTRY_SOURCE = `import { asset, shape, chart, matter, light, watt, fbm, noise, cells, mix, rgb, smoothstep, clamp, length, dot, mm, cm, ml, degC, group, scatter, deg, fract, settlePile, flow, bare, pieces } from "griddle";
 import { specks, weave } from "griddle/patterns";
 
 // ---------------------------------------------------------------- a place to put things
@@ -106,12 +106,13 @@ export const griddled = ({ seed = 0, heat = 0, syrup = null } = {}) => {
 /** bend a shape by a sag given as a polynomial over its disc: 15 numbers, in the order settle.ts makes them */
 const bent = (s, c, r, most) => {
   const [a, b0, b1, c0, c1, c2, d0, d1, d2, d3, e0, e1, e2, e3, e4] = c;
-  return s.warp(p => {
+  const was = p => {
     const k = Math.max(r, length(p.xz) / 1.03), u = p.x / k, v = p.z / k; // past the rim the sag stays what it was at the rim
     const w = a + b0 * u + b1 * v + u * (c0 * u + c1 * v) + c2 * v * v + u * u * (d0 * u + d1 * v) + v * v * (d2 * u + d3 * v)
       + u * u * (e0 * u * u + e1 * u * v + e2 * v * v) + v * v * (e3 * u * v + e4 * v * v);
     return [p.x, p.y - w, p.z];
-  }, most);
+  };
+  return s.warp(was, most).of(s.matter._set({ was }));
 };
 /** let gravity have a pile: every piece bends under its own weight and drapes over the one below */
 export const settle = (pile, o) => settlePile(pile.items, { density: 480, stiffness: 9000, ...o, bend: bent }).group;
@@ -127,10 +128,25 @@ const filmed = (s, f, { tint, at, milk, lip }) => {
   const wet = bare(s).displace(p => { const a = under(p), b = film(p), h = Math.max(mm(0.06) - Math.abs(a - b), 0); return Math.max(a, b) + h * h / mm(0.24); }).of(m);
   return wet;
 };
+/** what hangs from a rim where a ribbon of syrup runs off: it draws together in a funnel. If enough comes after it is a thread down to what lies below, else a tongue with a round tip; over a small gap a bridge. width in metres, rate in m³ a second */
+export const hanging = ({ at: q, centre: c, width, rate, gap, tint, tintAt }) => {
+  const m = matter("hanging syrup").clear({ ior: 1.455, tint, at: tintAt }), turn = Math.atan2(q[0] - c[0], q[2] - c[2]), w = clamp(width * 0.5, mm(2.2), mm(5.5));
+  if (gap < mm(3.2)) return shape.sphere(mm(1.5)).stretch(Math.max(1, width / mm(3)), 1 + gap / mm(3), 0.75).spin(turn).at(q[0], q[1] - gap * 0.5, q[2]).of(m);
+  const some = fract(Math.abs(q[0] * 7919 + q[2] * 3571)), runs = rate > 1.2e-8; if (!runs && (rate < 1.5e-9 || width < mm(3.5) || gap < mm(8))) return null; // too little to hang: it stays on the rim
+  const r = runs ? clamp(Math.sqrt(rate / 0.035), mm(0.8), mm(1.5)) : clamp(w * 0.5, mm(1.4), mm(2.2)), tip = r * 1.1, long = runs ? gap : Math.min(gap - mm(2), mm(9 + 11 * some)), top = w * 1.5, tall = long + top + mm(1.5);
+  return shape.field(p => {
+    const y = p.y - tall * 0.5 + top, down = Math.max(0, 0 - y), up = Math.max(0, y) / top, funnel = Math.exp(-(down / (w * 1.15)) * (down / (w * 1.15)));
+    const foot = runs ? r * 0.8 * Math.exp(-Math.max(0, y + long) / (r * 0.9)) : 0, round = Math.sqrt(Math.max(0.0004, 1 - up * up));
+    // across: as wide as the ribbon at the rim, then a column. Deep: a film on the cake above, round below
+    const a = (r * (1 + 0.05 * noise([y / mm(6), some * 90, 0.5])) + (w - r) * funnel) * round + foot, b = mix(mm(1.25) * round, r, smoothstep(0, w * 0.9, down)) + foot;
+    const column = Math.max((length([p.x / a, p.z / b]) - 1) * Math.min(a, b), 0 - y - long + (runs ? 0 - mm(1) : tip * 1.6)), end = runs ? 1 : length([p.x, y + long - tip, p.z]) - tip, h = Math.max(0, 1 - Math.abs(column - end) / (r * 1.1));
+    return 0.7 * (Math.min(column, end) - h * h * r * 0.275);
+  }, w * 2.4 + mm(3), tall, w * 2.4 + mm(3)).spin(turn).at(q[0], q[1] + top - tall * 0.5, q[2]).of(m);
+};
 /** pour syrup over a pile and let it run: it stands in the hollows, stops at an edge, drips from rim to rim and makes the puddle. drench(cakes, { on: dish, pour: [[x, z], …], volume: ml(50), butter }) gives back the dish and the cakes, wet */
 export const drench = (pile, { tint = "#d79a3c", at = mm(3.2), milk = "#f8e2b0", drops = true, report = null, ...o }) => {
   const dry = pieces(pile), all = [o.on, ...dry], done = flow(dry, o); if (report) report(done);
-  const drop = drops ? done.drips.map(({ at: q, size }) => { const r = mm(1.6 + 0.8 * size); return shape.sphere(r).blend(shape.cylinder(r * 0.42, r * 1.6, r * 0.2).at(0, r * 1.05, 0), r * 0.9).at(q[0], q[1] - r * 0.9, q[2]).of(matter("syrup drop").color("#b8741f").rough(0.3).scatter({ depth: mm(1.6), tint: "#dc9a3e" }).coat({ weight: 1, rough: 0.03 })); }) : [];
+  const drop = drops ? done.drips.map(d => hanging({ at: d.at, centre: all[d.from].pos, width: d.width, rate: d.rate, gap: d.at[1] - d.to, tint, tintAt: at * 2.4 })).filter(Boolean) : [];
   return group([...all.map((s, i) => filmed(s, done.films[i], { tint, at, milk, lip: i ? 0 : mm(0.45) })), ...drop]);
 };
 
@@ -171,6 +187,11 @@ const browning = (seed, wide) => chart(wide, 420, p => {
   // the floor of a bubble never touched the pan
   return isles + 0.3 * ring + 0.16 * smoothstep(mm(20), mm(50), r) + Math.max(-0.5, 420 * Math.min(0, bubbles(q, seed)));
 });
+// an outline poured by hand: 0 in the middle, 1 at the rim of an oval with lobes
+const poured = (radius, lobes, seed) => p => {
+  const far = length(p.xz) + 0.0001, c = p.x / far, s = p.z / far;
+  return far / (1 + lobes * smoothstep(0.25, 0.8, far / radius) * (0.3 * noise([c * 0.8 + seed * 2.3, s * 0.8, seed * 0.7]) + 0.14 * noise([c * 2.4, s * 2.4 + seed, 4.4]) + 0.085 * noise([c * 5, s * 5, seed * 1.9]) + 0.02 * noise([c * 13, s * 13, seed]))) / radius;
+};
 // open pores in the side: round pits, one in some cubes of a grid. 0 outside, down to -1 at the bottom, times its radius
 const pore = (q, seed, share) => {
   const c = Math.floor(q) + 0.5, a = cells(c + seed), b = cells(c - seed - 3), r = 0.08 + 0.2 * a.z * a.z;
@@ -188,10 +209,7 @@ const crust = (seed, heat, T, deep, rim, wide) => chart(wide, 1000, p => {
 });
 /** a real griddle cake, down to half a millimetre: browned islands that lay on the pan and stand up, golden floors where bubbles were, cracks, grain, and a side with folds and pores. heat -0.3 is pale, 0.3 nearly burnt; relief 0 makes it smooth */
 export const griddleCake = asset("griddle cake", ({ radius, thick, droop, crease, lobes, seed, heat, relief }) => {
-  const outline = p => { // 0 in the middle, 1 at the rim: an oval with lobes, poured by hand
-    const far = length(p.xz) + 0.0001, c = p.x / far, s = p.z / far;
-    return far / (1 + lobes * smoothstep(0.25, 0.8, far / radius) * (0.3 * noise([c * 0.8 + seed * 2.3, s * 0.8, seed * 0.7]) + 0.14 * noise([c * 2.4, s * 2.4 + seed, 4.4]) + 0.085 * noise([c * 5, s * 5, seed * 1.9]) + 0.02 * noise([c * 13, s * 13, seed]))) / radius;
-  };
+  const outline = poured(radius, lobes, seed);
   const wide = radius * 2.35, T = browning(seed, wide), R = crust(seed, heat, T, relief, p => 1 - smoothstep(0.86, 0.99, outline(p)), wide);
   const grain = p => noise(p / mm(0.62) + seed) + 0.6 * noise(p / mm(0.31) - seed);
   const face = p => smoothstep(0.55, 0.85, Math.abs(p.n.y) + 0.14 * noise(p / mm(7) + seed) + 0.05 * noise(p / mm(1.5)));
@@ -221,6 +239,41 @@ export const griddleCake = asset("griddle cake", ({ radius, thick, droop, crease
     return d + mm(0.9) * lump + side * (crease * (mm(1.6) * layer + mm(1.3) * fold) - puff - 1.5 * pores(p, seed));
   }, radius * (2.3 + 0.7 * lobes), thick * 1.7 + droop * 2, radius * (2.3 + 0.7 * lobes)).relief(p => R(p.x, p.z)).of(skin);
 }, { radius: mm(62), thick: mm(18), droop: mm(4), crease: 0.6, lobes: 1, seed: 0, heat: 0, relief: 1 });
+/** a thick, fluffy cake to be seen from the side: a pale crumb with a few pores, torn into layers near its foot, between two browned faces. burnt darkens the rims, torn 0 leaves the side whole */
+export const fluffyCake = asset("fluffy cake", ({ radius, thick, droop, lobes, seed, heat, burnt, torn, relief }) => {
+  const outline = poured(radius, lobes, seed), wide = radius * 2.35, T = browning(seed, wide);
+  const few = p => mm(8) * pore(p / mm(8), seed, 0.3) + mm(3.6) * pore(p / mm(3.6) + 0.3, seed + 5, 0.4) + mm(1.7) * pore(p / mm(1.7) + 0.6, seed + 9, 0.5);
+  // height above the middle of the cake, and half its thickness there. Matter asks too: crust is what lay on the pan
+  const tall = p => {
+    const wob = noise([p.x / mm(38) + seed * 3.7, seed * 1.3, p.z / mm(38)]), u = clamp(outline(p), 0, 1.2);
+    return [p.y + droop * u * u * u * (1 + wob) + mm(2.4) * u * noise([p.x / mm(30), seed * 2.1, p.z / mm(30)]), thick * 0.5 * (1 + 0.16 * wob), wob];
+  };
+  const face = p => { const t = tall(p); return 1 - smoothstep(mm(0.5), mm(1.8), (t.y - Math.abs(t.x)) * mix(1.3, 0.62, smoothstep(0 - mm(1), mm(1), t.x)) + mm(1) * noise(p / mm(9) + seed) + mm(0.5) * noise(p / mm(1.6))); };
+  const hot = p => T(p.x, p.z) * 0.6 + heat + burnt * smoothstep(0.82, 1, outline(p)) * (0.55 + 0.9 * noise(p.xzx / mm(24) + seed)) + 0.13 * noise(p / mm(1.1)) + 0.08 * noise(p / mm(0.5));
+  const skin = matter("fluffy crumb").color(p => {
+    const up = face(p), t = hot(p), hole = smoothstep(0, mm(0.5), -few(p));
+    const crumb = mix(mix(rgb("#f7e6bd"), rgb("#e6c184"), clamp(0.4 + 0.8 * fbm(p, { size: mm(9), octaves: 3 }) + 0.25 * noise(p / mm(0.7)), 0, 1)), rgb("#bf8438"), 0.75 * hole);
+    const gold = mix(rgb("#efc877"), rgb("#d98a2a"), smoothstep(-0.4, -0.05, t)), rust = mix(gold, rgb("#97401a"), smoothstep(-0.12, 0.18, t));
+    const dark = mix(rust, rgb("#34110a"), smoothstep(0.2, 0.75, t));
+    // between crumb and crust lies a line of gold
+    return mix(mix(crumb, rgb("#d9933c"), smoothstep(0.02, 0.35, up)), dark, smoothstep(0.25, 0.85, up));
+  }).rough(p => mix(0.75, 0.45, face(p))).coat({ weight: p => 0.5 * face(p) * smoothstep(-0.3, 0.1, hot(p)), rough: 0.2 })
+    .scatter({ depth: p => mix(mm(0.4), mm(0.2), face(p)), tint: "#fff1d2" })
+    .bump(p => mm(0.07) * noise(p / mm(0.62) + seed) + mm(0.045) * noise(p / mm(0.33) - seed)); // the same everywhere: a height that asks where the crust is would need the slope of the whole outline
+  const body = shape.field(p => {
+    const t = tall(p), y = t.x, half = t.y, wob = t.z, r = radius * outline(p), round = thick * 0.24;
+    const qx = r - (radius * (1 + 0.05 * wob) - round) + mm(1.6) * (y / half) * (y / half), qy = Math.abs(y) - (half - round);
+    const d = length([Math.max(qx, 0), Math.max(qy, 0)]) + Math.min(Math.max(qx, qy), 0) - round;
+    const side = smoothstep(mm(-4), mm(1), qx - qy);
+    // it tore along a line that wanders near the foot: a groove above, a lip below, and rough crumb in between
+    const where = y + half * (0.42 + 0.5 * noise([p.x / mm(21) + seed, 1.7, p.z / mm(21)])), open = torn * smoothstep(0.02, 0.35, noise([p.x / mm(26) + 3, seed * 1.9, p.z / mm(26)]) + 0.1);
+    const tear = mm(2.7) * Math.exp(-(where * where) / (mm(0.85) * mm(0.85))) - mm(1.5) * Math.exp(-(where + mm(2.1)) * (where + mm(2.1)) / (mm(1.4) * mm(1.4))) + mm(1.1) * noise(p / mm(2.2) + seed) * (1 - smoothstep(0, mm(4), Math.abs(where)));
+    const puff = mm(1.7) * noise(p / mm(14) + seed) + mm(0.8) * noise(p / mm(6.5)) + mm(0.42) * noise(p / mm(2.6)) + mm(0.22) * noise(p / mm(1.1));
+    return d + mm(0.7) * noise(p / mm(18) + seed) + side * (open * tear - puff - 2 * few(p));
+  }, radius * (2.3 + 0.7 * lobes), thick * 1.8 + droop * 2 + mm(3), radius * (2.3 + 0.7 * lobes));
+  if (!relief) return body.of(skin);
+  const R = crust(seed, heat, T, relief, p => 1 - smoothstep(0.86, 0.99, outline(p)), wide); return body.relief(p => R(p.x, p.z)).of(skin);
+}, { radius: mm(70), thick: mm(14), droop: mm(1), lobes: 0.3, seed: 0, heat: 0, burnt: 0.5, torn: 1, relief: 0 });
 /** a cut piece of butter gone soft: white inside, clear yellow where it has melted, at its foot and in a film over the top */
 export const softButter = asset("soft butter", ({ w, d, h, seed }) => {
   const melted = p => smoothstep(-0.1, 0.28, noise(p / mm(13) + seed + 0.4) + 0.35 * noise(p / mm(5) - seed) - 45 * (p.y + h * 0.18));

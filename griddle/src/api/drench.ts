@@ -3,6 +3,7 @@
 //   flux = h³ / 3 mu · grad( rho g · height  +  sigma · curvature of its top )
 // Every piece of the pile gets a flat map of its own surface (a chart, with the side of a cake unrolled outside its rim).
 // On it the depth moves from cell to cell, upwind, so none is lost. What reaches the lower edge falls on whatever is below.
+//   contact line    its edge pulls itself straight, so ribbons are wide and do not fray into single cells
 //   contact angle   a film enters a dry cell only if its mean pressure, rho g h / 2, is more than sigma (1 - cos theta) / h:
 //                   edges stop, stand up and break into tongues
 //   soaking         the crumb drinks a little all the time, so thin places fall dry
@@ -28,11 +29,14 @@ export interface Drench {
   cell?: number; seed?: number;
 }
 export interface Film { top: Chart; level: Chart; cloud: Chart; from: number; to: number; under: Function | null }
-export interface Drip { at: number[]; size: number }
+/** a ribbon that runs off a rim: which piece, where, the height of what it falls on, 0 to 1, how wide in metres, m³ a second */
+export interface Drip { from: number; at: number[]; to: number; size: number; width: number; rate: number }
 /** what was solved, for looking at it (scripts/film.ts) and for tests: 1 is open, 2 covered, 3 the edge it drips from */
 export interface Sheet { n: number; dx: number; half: number; ok: Uint8Array; depth: Float64Array; bend: Float64Array; ny: Float64Array }
 export interface Drenched { films: Film[]; sheets: Sheet[]; drips: Drip[]; report: { ms: number; steps: number; poured: number; left: number[]; soaked: number; lost: number } }
 const RHO = 1330, G = 9.81, BUCKETS = 30;
+/** how much of the contact force a dry cell with so many wet neighbours puts up. A slanted edge is a staircase whose steps have four: they must count almost in full */
+const NOTCH = [2, 2, 1.4, 1, 0.92, 0.5, 0, 0, 0];
 interface Fall { bucket: number; x: number; y: number; z: number; v: number; c: number }
 
 /** @internal */
@@ -113,6 +117,8 @@ function solve(things: ShapeImpl[], o: Drench): Drenched {
     // ---- the time step: surface tension on this grid sets it, by the cube of the greatest depth. Deeper than `cap` counts as
     // `cap`: that only slows down what is a puddle by then. The curvature is taken from heights that were smoothed once:
     // the shortest waves on the grid, which no film has but which set the limit, then do not count, and the step can be long
+    // On an upright side gravity does not level those waves either, and a ribbon came out striped. (top - even) is that wave
+    // alone, and is levelled there as fast as on a flat face
     const cap = w ? 9e-4 : 1.6e-3, cube = 1 / (3 * mu), thin = 5e-5, dx = M.dx, rg = RHO * G; let dt = 0, now = 0, deepest = 0;
     const grip = new Float64Array(N), top = new Float64Array(N), even = new Float64Array(N), drink = new Float64Array(N);
     for (let id = 0; id < N; id++) { const x = P[3 * id], z = P[3 * id + 2]; top[id] = R[id]; drink[id] = w ? soak * (0.4 + 6.4 * noise1(x / 0.02, w, z / 0.02) ** 2) : 0; grip[id] = 2 * sigma * (1 - Math.cos(theta * Math.min(1.7, Math.max(0.35, 1 + 0.9 * noise1(x / 0.009 + 3 * w, 0.3, z / 0.009) + 0.5 * noise1(x / 0.003, 4.3 + w, z / 0.003))))); }
@@ -120,9 +126,12 @@ function solve(things: ShapeImpl[], o: Drench): Drenched {
     const open = new Float64Array(N); for (let id = 0; id < N; id++) open[id] = ok[id] === FREE ? 1 : 0;
     let L = new Int32Array(0), m = 0; const mark = new Uint8Array(N), touched = new Int32Array(N); let nt = 0; const inT = new Uint8Array(N);
     const refresh = () => { mark.fill(0); const T: number[] = []; for (let id = n; id < N - n; id++) if (h[id] > 1e-6) for (const q of [id, id - 1, id + 1, id - n, id + n]) if (!mark[q] && ok[q] === FREE) { mark[q] = 1; T.push(q); } L = Int32Array.from(T); m = L.length; };
+    // the edge of a film pulls itself straight. A dry cell in front of a straight edge has three wet neighbours of eight,
+    // whichever way the edge runs, and has to be won in full. In a notch there are more, and it closes; before a tip fewer
+    const damp = (id: number) => (h[id] > thin ? 1 : 0), notch = (id: number) => { const k = damp(id - 1) + damp(id + 1) + damp(id - n) + damp(id + n) + damp(id - n - 1) + damp(id - n + 1) + damp(id + n - 1) + damp(id + n + 1); return NOTCH[k]; };
     const flux = (a: number, b: number, wt: number) => {
       let d = phi[a] - phi[b], from = a, to = b; if (d < 0) { d = -d; from = b; to = a; }
-      const x = h[from]; if (x <= thin) return; if (h[to] <= thin) { d -= (grip[to] > grip[from] ? grip[to] : grip[from]) / x; if (d <= 0) return; }
+      const x = h[from]; if (x <= thin) return; if (h[to] <= thin) { d -= ((grip[to] > grip[from] ? grip[to] : grip[from]) * notch(to)) / x; if (d <= 0) return; }
       move(from, to, x, d, wt);
     };
     const run = (from: number, edge: number, wt: number) => { const x = h[from]; if (x > 1.2e-4) move(from, edge, x, rg * dx * 0.8 + Math.max(0, phi[from] - rg * P[3 * from + 1]), wt); };
@@ -133,15 +142,24 @@ function solve(things: ShapeImpl[], o: Drench): Drenched {
       for (const q of src[b]) { h[q.id] += (q.v * per) / A[q.id]; c[q.id] += (q.v * q.c * per) / A[q.id]; if (!mark[q.id]) { mark[q.id] = 1; const l = new Int32Array(m + 1); l.set(L); l[m++] = q.id; L = l; } }
       for (let i = 0; i < m; i++) { const id = L[i]; top[id] = R[id] + h[id]; }
       for (let i = 0; i < m; i++) { const id = L[i], z = top[id], e = open[id + 1], u = open[id - 1], f = open[id + n], g = open[id - n]; even[id] = z + 0.125 * (e * (top[id + 1] - z) + u * (top[id - 1] - z) + f * (top[id + n] - z) + g * (top[id - n] - z)) + 0.0625 * (e * f * (top[id + n + 1] - z) + u * f * (top[id + n - 1] - z) + e * g * (top[id - n + 1] - z) + u * g * (top[id - n - 1] - z)); }
-      for (let i = 0; i < m; i++) { const id = L[i], z = even[id]; let lap = 0; if (mark[id + 1]) lap += wx[id] * (even[id + 1] - z); if (mark[id - 1]) lap += wx[id - 1] * (even[id - 1] - z); if (mark[id + n]) lap += wz[id] * (even[id + n] - z); if (mark[id - n]) lap += wz[id - n] * (even[id - n] - z); phi[id] = rg * (P[3 * id + 1] + ny[id] * top[id]) - sigma * (lap / A[id] + bend[id]); }
+      for (let i = 0; i < m; i++) { const id = L[i], z = even[id]; let lap = 0; if (mark[id + 1]) lap += wx[id] * (even[id + 1] - z); if (mark[id - 1]) lap += wx[id - 1] * (even[id - 1] - z); if (mark[id + n]) lap += wz[id] * (even[id + n] - z); if (mark[id - n]) lap += wz[id - n] * (even[id - n] - z); phi[id] = rg * (P[3 * id + 1] + ny[id] * top[id] + (1 - ny[id]) * (top[id] - z)) - sigma * (lap / A[id] + bend[id]); }
       for (let i = 0; i < m; i++) { const id = L[i]; if (mark[id + 1]) flux(id, id + 1, wx[id]); else if (ok[id + 1] === EDGE) run(id, id + 1, wx[id]); if (mark[id + n]) flux(id, id + n, wz[id]); else if (ok[id + n] === EDGE) run(id, id + n, wz[id]); if (ok[id - 1] === EDGE) run(id, id - 1, wx[id - 1]); if (ok[id - n] === EDGE) run(id, id - n, wz[id - n]); }
       for (let i = 0; i < nt; i++) { const q = touched[i]; inT[q] = 0; if (ok[q] === EDGE) { out[q] += dh[q]; outC[q] += dc[q]; } else { h[q] += dh[q] / A[q]; const y = c[q] + dc[q] / A[q]; c[q] = y > 0 ? y : 0; } dh[q] = 0; dc[q] = 0; } nt = 0;
       if (w > 0 && soak > 0) for (let i = 0; i < m; i++) { const id = L[i], x = Math.min(h[id], dt * drink[id]); if (x > 0) { soaked += x * A[id]; c[id] *= 1 - x / h[id]; h[id] -= x; } }
       if (k % 40 === 39 || last) for (let id = n; id < N - n; id++) if (out[id] > 0) { const q = world(id); if (w > 0) land({ bucket: Math.min(BUCKETS - 1, b + 1), x: q[0], y: q[1], z: q[2], v: out[id], c: outC[id] / out[id] }, w); else lost += out[id]; ran[id] += now > 0.6 * T ? out[id] : 0; out[id] = 0; outC[id] = 0; }
     }
     let v = 0; for (let id = 0; id < N; id++) if (ok[id] === FREE) v += h[id] * A[id]; left.push(v);
-    // ---- drops hang where most still runs off
-    if (w > 0) { const near: number[] = []; const order = Array.from({ length: N }, (_, i) => i).filter(i => ran[i] > 0).sort((a, b) => ran[b] - ran[a]); for (const id of order) { if (near.length >= 3) break; if (near.some(q => Math.hypot(P[3 * q] - P[3 * id], P[3 * q + 2] - P[3 * id + 2]) < 0.018)) continue; near.push(id); drips.push({ at: world(id), size: Math.min(1, ran[id] / 2e-8) }); } }
+    // ---- where it still runs off: cells side by side are one ribbon, with a width and so much a second
+    if (w > 0) {
+      const seen = new Uint8Array(N), order = Array.from({ length: N }, (_, i) => i).filter(i => ran[i] > 0).sort((a, b) => ran[b] - ran[a]), least = Math.max(1e-10, 0.03 * (ran[order[0]] ?? 0)); let kept = 0;
+      for (const first of order) {
+        if (kept >= 9 || ran[first] < least) break; if (seen[first]) continue; seen[first] = 1; const own = [first]; let sum = 0, mx = 0, mz = 0;
+        for (let q = 0; q < own.length; q++) for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) { const e = own[q] + a + b * n; if (e >= 0 && e < N && !seen[e] && ran[e] > 0.12 * ran[first]) { seen[e] = 1; own.push(e); } }
+        for (const id of own) { sum += ran[id]; mx += ran[id] * P[3 * id]; mz += ran[id] * P[3 * id + 2]; } mx /= sum; mz /= sum; let mid = first, near = 1e9, wide = 0;
+        for (const id of own) { const d = Math.hypot(P[3 * id] - mx, P[3 * id + 2] - mz); wide += (ran[id] * d * d) / sum; if (d < near) { near = d; mid = id; } }
+        if (sum < 4e-9) continue; kept++; drips.push({ from: w, at: world(mid), to: 0, size: Math.min(1, sum / 2e-8), width: dx + 3.4 * Math.sqrt(wide), rate: sum / (0.4 * T) });
+      }
+    }
     sheets[w] = { n, dx, half: M.half, ok, depth: h, bend, ny };
     const level = new Float32Array(N), cloud = new Float32Array(N); for (let id = 0; id < N; id++) { const x = ok[id] === FREE ? h[id] : 0; level[id] = R[id] + x - 2.6e-4 * Math.exp(-x / 5e-5); cloud[id] = x > 2e-5 ? c[id] / x : 0; }
     // an edge stops at a cell, and would show as stairs. Smoothing the level across it, dry side included, draws the line between
@@ -149,6 +167,8 @@ function solve(things: ShapeImpl[], o: Drench): Drenched {
     for (let q = 0; q < 2; q++) { const old = cloud.slice(); for (let id = n; id < N - n; id++) if (h[id] <= 2e-5) { let a = 0, b = 0; for (const e of [1, -1, n, -n]) if (old[id + e] > 0) { a += old[id + e]; b++; } if (b) cloud[id] = a / b; } }
     films[w] = { top: M.top, level: chartOf(makeGrid(n, n, -M.half, -M.half, M.dx, level)), cloud: chartOf(makeGrid(n, n, -M.half, -M.half, M.dx, cloud)), from: M.k[0], to: M.k[1], under: s.node.relief ? s.node.fn! : null };
   }
+  // what is under each ribbon: straight down until something is near
+  for (const d of drips) { let y = d.at[1] - 4e-4; const floor = things[0].box[0][1]; while (y > floor) { let q = 1; for (let i = 0; i < d.from; i++) { const B = things[i].box; if (d.at[0] > B[0][0] && d.at[0] < B[1][0] && d.at[2] > B[0][2] && d.at[2] < B[1][2]) q = Math.min(q, y > B[1][1] + 1e-3 ? y - B[1][1] : things[i]._dist(d.at[0], y, d.at[2])); } if (q < 2e-4) break; y -= Math.max(2e-4, 0.7 * Math.min(q, 0.01)); } d.to = y; }
   return { films, sheets, drips, report: { ms: performance.now() - t0, steps, poured: o.volume, left: left.reverse(), soaked, lost } };
 }
 /** @internal a piece without its relief: what the film is measured from */

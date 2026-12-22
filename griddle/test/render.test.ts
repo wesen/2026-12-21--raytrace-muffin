@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { load } from '../src/api/index.ts';
 import { nodeEngine } from '../src/node.ts';
-const HEAD = 'import { scene, shape, matter, light, mm, cm, watt } from "griddle";\nimport { glass } from "griddle/pantry";\n';
+const HEAD = 'import { scene, shape, matter, light, noise, mm, cm, watt } from "griddle";\nimport { glass } from "griddle/pantry";\n';
 const e = await nodeEngine(); e.resize(96, 64);
 async function shot(body: string, spp: number, seed = 1) {
   await e.load(load('t', `${HEAD}export default scene("t", s => {\n${body}\n});`).build({})); e.seed = seed; e.restart();
@@ -22,6 +22,16 @@ test('white things in a white room vanish', async t => {
     const d = mean(px, (x, y) => Math.hypot(x - 48, y - 32) < 15)[1] - 1; t.diagnostic(`${what}: ${(d * 100).toFixed(2)}% off`); off.push([what, d]);
   }
   for (const [what, d] of off) assert.ok(Math.abs(d) < 0.01, `${what} is off by ${(d * 100).toFixed(1)}%`);
+});
+test('a white body that light wanders in gives it all back, also when its shape is steep', async t => {
+  // its inner colour is capped at 0.98, so two in a hundred stay inside. A steep shape forces rays to take short steps; a
+  // walk inside must not take that for a reason to give up
+  const off: [string, number][] = [];
+  for (const [what, extra, depth] of [['smooth', '', 1], ['steep', '.displace(p => mm(1.1) * noise(p / mm(1.1)))', 0.5], ['steep, light goes deep', '.displace(p => mm(1.1) * noise(p / mm(1.1)))', 4], ['steep and matt', '.displace(p => mm(1.1) * noise(p / mm(1.1)))', 0]] as [string, string, number][]) {
+    const px = await shot(`s.put("ball", shape.sphere(cm(5))${extra}.of(matter("w").color("#ffffff").rough(1).ior(1.0001)${depth ? `.scatter({ depth: mm(${depth}), tint: "#ffffff" })` : ""})); s.sky({ top: "#ffffff", horizon: "#ffffff", ground: "#ffffff", power: 1 }); s.look({ exposure: 1, bounces: 40, caustics: "path" }); s.camera(c => c.lens(mm(50), 16).at(0, 0, cm(40)).look([0, 0, 0]).focus([0, 0, 0]));`, 128);
+    const d = mean(px, (x, y) => Math.hypot(x - 48, y - 32) < 15)[1] - 1; t.diagnostic(`${what}, ${depth} mm: ${(d * 100).toFixed(2)}% off`); off.push([what, d]);
+  }
+  for (const [what, d] of off) assert.ok(d < 0.002 && d > -0.03, `${what} is off by ${(d * 100).toFixed(1)}%`);
 });
 const LOW = '.at(cm(35), cm(14), cm(32)).look([cm(2), cm(1), cm(1)])'; // over a varnished table, looking along it: the varnish mirrors the lamp seen through the glass
 for (const [what, body, floor = 'rough(1)', eye = '.at(0, cm(40), cm(14)).look([0, 0, 0]).focus([0, 0, 0])'] of [

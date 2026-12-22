@@ -17,12 +17,13 @@ interface Look {
   coat: Field; coatRough: Field; sheen: Field; sheenColor: Field; film: Field; glow: Field; glowPower: number;
   depth: Field; inside: Field; clear: boolean; tint: Field; tintAt: number; abbe: number; bump: Function | null;
   wet: Field | null; wetTint: Field; wetAt: number; wetOver: Function | null; cloud: Field; cloudColor: Field;
+  /** where a point was before the piece bent. A film lies on the piece as it is now, everything else belongs to the dough */ was: Function | null;
 }
 /** the outputs of a material kernel, in order. render/kernel.ts reads them into `struct Mat` */
 export const OUT: [keyof Look | 'bumpg' | 'sigma', Ty][] = [
   ['color', 'v3'], ['rough', 'f'], ['metal', 'f'], ['ior', 'f'], ['coat', 'f'], ['coatRough', 'f'], ['sheen', 'v3'], ['film', 'f'], ['glow', 'v3'], ['depth', 'f'], ['inside', 'v3'], ['clear', 'f'], ['sigma', 'v3'], ['bumpg', 'v3'],
 ];
-const BASE: Look = { color: '#cccccc', rough: 0.5, metal: 0, ior: 1.5, coat: 0, coatRough: 0.05, sheen: 0, sheenColor: '#ffffff', film: 0, glow: '#000000', glowPower: 0, depth: 0, inside: '#ffffff', clear: false, tint: '#ffffff', tintAt: 0.01, abbe: 0, bump: null, wet: null, wetTint: '#ffffff', wetAt: 0.01, wetOver: null, cloud: 0, cloudColor: '#ffffff' };
+const BASE: Look = { color: '#cccccc', rough: 0.5, metal: 0, ior: 1.5, coat: 0, coatRough: 0.05, sheen: 0, sheenColor: '#ffffff', film: 0, glow: '#000000', glowPower: 0, depth: 0, inside: '#ffffff', clear: false, tint: '#ffffff', tintAt: 0.01, abbe: 0, bump: null, wet: null, wetTint: '#ffffff', wetAt: 0.01, wetOver: null, cloud: 0, cloudColor: '#ffffff', was: null };
 
 export class MatterImpl {
   name: string; look: Look; flowing: { density: number; viscosity: number | Function } | null; docs: Doc;
@@ -88,13 +89,13 @@ function unit(what: string, x: Field): Field {
 
 /** the terms emitMatter leaves out of the code. This is decided from values, and a kernel's key only knows that a number
  *  is there, not that it is 0; without this in the key, brass compiled after chalk came out as chalk */
-const leftOut = (l: Look): string => (['metal', 'coat', 'film', 'depth', 'sheen', 'glowPower'] as const).filter(k => l[k] === 0).join(',') + (l.clear ? '' : ',clear') + (l.bump ? '' : ',bump') + (l.wet ? '' : ',wet') + (l.wetOver ? '' : ',over') + (l.cloud === 0 ? ',cloud' : '');
+const leftOut = (l: Look): string => (['metal', 'coat', 'film', 'depth', 'sheen', 'glowPower'] as const).filter(k => l[k] === 0).join(',') + (l.clear ? '' : ',clear') + (l.bump ? '' : ',bump') + (l.wet ? '' : ',wet') + (l.wetOver ? '' : ',over') + (l.cloud === 0 ? ',cloud' : '') + (l.was ? '' : ',was');
 
 function emitMatter(kb: KernelBuilder, l: Look): V[] {
-  const p = kb.input('p', 'v3');
+  const p = kb.input('p', 'v3'), dough = l.was ? kb.apply(l.was, [{ v: p }], ['was'], 'v3') : p; kb.points.add(dough);
   const f = (key: keyof Look, ty: Ty): V => {
     const x = l[key];
-    if (typeof x === 'function') return kb.apply(x as Function, [{ v: p }], [key], ty);
+    if (typeof x === 'function') return kb.apply(x as Function, [{ v: key === 'wet' || key === 'cloud' ? p : dough }], [key], ty);
     const v = kb.val({ host: x, path: [key] });
     return ty === 'v3' && (typeof x === 'number') ? kb.splat(v, 'v3') : v;
   };
@@ -103,7 +104,7 @@ function emitMatter(kb: KernelBuilder, l: Look): V[] {
   // The film. Its thickness is level minus relief. Under it the colour deepens: light that the skin sends back is partly
   // turned round again at the film's surface (Lekner and Dorf 1988), c (1 - r) / (1 - c r), and then crosses the film twice.
   const op = (k: string, ...a: V[]) => kb.lane(k, a), num = (x: number) => kb.k(x);
-  const relief = l.bump ? kb.apply(l.bump, [{ v: p }], ['bump'], 'f') : num(0);
+  const relief = l.bump ? kb.apply(l.bump, [{ v: dough }], ['bump'], 'f') : num(0);
   const film = l.wet ? (() => {
     // where two heights meet the higher one wins, with the corner rounded
     const higher = (a: V, b: V) => { const h = op('max', op('sub', num(6e-5), op('abs', op('sub', a, b))), num(0)); return op('add', op('max', a, b), op('div', op('mul', h, h), num(2.4e-4))); };
@@ -126,7 +127,7 @@ function emitMatter(kb: KernelBuilder, l: Look): V[] {
       case 'inside': return off('depth') ? zero3 : f('inside', 'v3');
       // Beer and Lambert: exp(-sigma * at) is the tint
       case 'sigma': return l.clear ? kb.lane('div', [kb.lane('neg', [kb.lane('log', [kb.lane('max', [f('tint', 'v3'), kb.k(1e-3)])])]), kb.val({ host: l.tintAt, path: ['tintAt'] })]) : zero3;
-      case 'bumpg': { if (!l.bump) return zero3; const h = kb.apply(l.bump, [{ v: p }], ['bump'], 'f'); return gradient(kb.b, h) ?? zero3; }
+      case 'bumpg': { if (!l.bump) return zero3; const h = kb.apply(l.bump, [{ v: dough }], ['bump'], 'f'); return gradient(kb.b, h) ?? zero3; }
       case 'coat': case 'film': case 'depth': case 'metal': return off(key) ? kb.k(0) : f(key, ty);
       default: return f(key as keyof Look, ty);
     }

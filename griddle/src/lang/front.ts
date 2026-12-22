@@ -48,6 +48,7 @@ export class KernelBuilder {
   live!: V;
   T!: V; F!: V;
   scope: Scope = { vars: new Map(), parent: null };
+  /** values that stand for the point itself, moved: they have a normal and an age like it */ points = new Set<V>();
   frame!: Frame;
   loops: Loop[] = [];
   calls: number[] = [];
@@ -180,7 +181,7 @@ export class KernelBuilder {
     }
     if ('list' in x && name === 'length') return { v: this.k(x.list.length) };
     const v = this.val(x, n), t = tyOf(v);
-    if (v.kind === 'in' && (v as any).attrs.key === 'p') {
+    if ((v.kind === 'in' && (v as any).attrs.key === 'p') || this.points.has(v)) {
       if (name === 'n') return { v: this.input('n', 'v3') };        // the surface normal, in the object's own frame
       if (name === 'age') return { v: this.input('age', 'f') };     // seconds since a liquid left its nozzle
     }

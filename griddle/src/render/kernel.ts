@@ -306,16 +306,31 @@ fn walk(i: i32, p0: vec3f, n0: vec3f, mfp: f32, tint: vec3f) -> Walk {
   // the colour you see after many bounces → the chance of surviving one (Chiang, Kutz and Burley 2016)
   let A = clamp(tint, vec3f(0.0), vec3f(0.98)); let q = 4.09712 + 4.20863 * A - sqrt(9.59217 + 41.6808 * A + 17.7126 * A * A); let alb = 1.0 - q * q;
   var p = toLocal(ob, p0 - n0 * 2.0 * EPS); var d = dirLocal(ob, cosine(-n0, rnd2())); var beta = vec3f(1.0); var left = -log(1.0 - rnd()) * mfp; var hits = 0;
-  for (var k = 0; k < 420; k++) {
-    let sd = near(ob, p);
-    if (sd >= 0.0) { if (k == 0) { p -= dirLocal(ob, n0) * EPS * 2.0; continue; } let w = dirWorld(ob, p) + vec3f(ob.r0.w, ob.r1.w, ob.r2.w); return Walk(w, normalAt(i, w), beta, true); }
-    let r = max(-sd * ob.lo.w, EPS);
-    if (left >= r) { p += d * r; left -= r; continue; }
-    p += d * left; left = -log(1.0 - rnd()) * mfp; beta *= alb; hits++;
-    let z = 1.0 - 2.0 * rnd(); let a = 2.0 * PI * rnd(); let s = sqrt(max(0.0, 1.0 - z * z)); d = vec3f(s * cos(a), s * sin(a), z);
-    if (hits > 12) { let m = max(max(beta.x, beta.y), beta.z); if (rnd() > m || hits > 96) { break; } beta /= m; }
+  // One question a step: is the next place still inside? Safe steps, as rays take them, are cut short by how steep the shape
+  // might be anywhere, and under a film of syrup most walks then ran out of steps and came back black. A step is never longer
+  // than the mean path, so a gap that is missed is one that light would cross anyway. The distance is asked for in one place
+  // only, whatever the walk is doing: Metal copies the whole scene into every place that asks
+  var ask = p; var doing = 0; var a = p; var b = p; var halved = 0; var go = 0.0; // doing: 0 getting in, 1 wandering, 2 finding the way out
+  for (var k = 0; k < 700 && hits < 400; k++) {
+    let within = near(ob, ask) < 0.0;
+    if (doing == 2) {
+      if (within) { a = ask; } else { b = ask; } halved++;
+      if (halved > 8) { let w = dirWorld(ob, b) + vec3f(ob.r0.w, ob.r1.w, ob.r2.w); return Walk(w, normalAt(i, w), beta, true); }
+      ask = 0.5 * (a + b); continue;
+    }
+    if (!within) {
+      if (doing == 0) { if (k > 3) { break; } ask -= dirLocal(ob, n0) * EPS * 2.0; continue; }
+      a = p; b = ask; doing = 2; ask = 0.5 * (a + b); continue;
+    }
+    p = ask; left -= go; doing = 1;
+    if (left <= 0.0) {
+      left = -log(1.0 - rnd()) * mfp; beta *= alb; hits++;
+      let z = 1.0 - 2.0 * rnd(); let t = 2.0 * PI * rnd(); let s = sqrt(max(0.0, 1.0 - z * z)); d = vec3f(s * cos(t), s * sin(t), z);
+      if (hits > 12) { let m = max(max(beta.x, beta.y), beta.z); if (rnd() > m) { return Walk(p0, n0, vec3f(0.0), false); } beta /= m; }
+    }
+    go = min(left, mfp); ask = p + d * go;
   }
-  return Walk(p0, n0, vec3f(0.0), false);
+  return Walk(p0, n0, beta, true); // one that is still lost in there comes out where it went in, so no light goes missing
 }
 
 // ---------------------------------------------------------------- the path
