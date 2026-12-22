@@ -214,7 +214,7 @@ this diagram.
  one shader, a few buffers         src/render/assemble.ts
      |
      +--> costly shapes sampled    src/render/bake.ts
-     |    into a 3D texture
+     |    along their surface
      |
      +--> liquid simulated         src/sim/, src/sweep/
      |    into a 3D texture
@@ -623,7 +623,8 @@ fn sdfD(id: u32, p: vec3f, o: u32) -> f32 {
 Behind the generated part comes the fixed part, the tracer from
 `kernel.ts`.
 
-Each object has a record of 160 bytes:
+Each object has a record of 144 bytes (`STRIDE` counts it in
+numbers):
 
 | Field | Holds |
 | --- | --- |
@@ -632,7 +633,7 @@ Each object has a record of 160 bytes:
 | `med` | absorption and index, if clear |
 | `ix` | shape function, slots, matter, slots |
 | `fl` | flags: clear, exact gradient, throws caustics |
-| `bk bl` | its place in the baked texture |
+| `bk` | corner of its box, its place in the index of samples |
 
 If the text is the same as before, the GPU pipeline is reused
 (`Engine.pipeline` keeps up to 80, by text). This is where
@@ -645,9 +646,16 @@ is worth reading with this section at hand.
 
 ### Finding a surface
 
-`trace` tests each object's box and calls `march` for those that
-the ray enters. `march` differs from the textbook in three ways.
+`trace` asks `solids` for the nearest solid and then looks for a
+liquid in front of it. `solids` tests the boxes of all objects,
+then steps along the ray through the nearest one, then the next,
+until no box begins before the best hit. It differs from the
+textbook in four ways.
 
+- It is **one loop**. Every turn asks one distance, for whichever
+  object this ray has come to. A graphics card runs rays in
+  groups that wait for each other. With a loop of steps inside a
+  loop over objects, they would wait at every object.
 - It stops at a **change of sign**, not at "close enough". A ray
   that starts on a surface, or inside glass, just looks for the
   next change. (One that starts inside something solid stops at
@@ -805,33 +813,67 @@ texture stays sharp. How much it smooths depends on the measured
 noise of each pixel, and it does less as samples come in.
 `DISPLAY` applies exposure and a film curve.
 
-## Baking costly shapes
+## Sampling costly shapes
 
 File: `src/render/bake.ts`.
 
-Noise makes a distance expensive, and a ray evaluates it dozens
-of times, mostly far from the surface. There a slightly wrong
-answer is as good as an exact one. So shapes with noise and more
-than 60 operations are sampled into a 3D texture when the scene
-loads. `near` decides which one to ask:
+Noise makes a distance expensive. The crumb of a pancake is a
+formula of more than a thousand lines, and a pixel of a stack
+used to ask it 466 times. So a costly shape is sampled when the
+scene loads, but only along its surface:
+
+```
+   box of a shape, in cells of 8 steps
+
+   | 2 | 1 | 1 | 1 | 2 |     block: a cell that the surface
+   | 1 |###|###|###| 1 |            passes. 9x9x9 samples
+   |###|   |   |   |###|     number: an empty cell. How far
+   | 1 |###|###|###| 1 |            the next block is
+```
+
+1. `FIND` asks the formula at 27 places of every cell: is there
+   a surface, or is all of it inside, or outside?
+2. `FILL` samples the cells with a surface into blocks. A block
+   has 9 samples on an axis, not 8, so that it can be read
+   without its neighbours.
+3. `CHECK` compares each block with the formula at 64 places,
+   and measures how steep it is.
+4. `gaps` computes, for every empty cell, the distance to the
+   next block.
+
+`near` then answers a ray:
 
 ```
 near(object, q):
-  c = texture value
-  if |c| > 2 * error:
-      return c, moved towards 0 by error
-  return the exact distance
+  if the object is not sampled:
+      return formula(q) / (how steep it could be)
+  cell = the one that q lies in
+  if cell has no block:
+      return its gap, negative inside
+  return sample(q) / (how steep this block is)
 ```
 
-Here `error` is the largest difference between texture and exact
-distance. It is measured at 131,072 points of each slab, and half
-of it again is added as a margin. A slab is one layer of the
-texture. It holds up to four shapes, one per colour channel.
+The samples are the surface from then on. For a stack of ten
+cakes they are 0.40 mm apart, and half of the blocks are off by
+less than 0.04 mm. The colour, the normal and the relief still
+come from the formula, at the place that was hit.
 
-The surface itself is always computed exactly, so the picture
-does not change. Nothing in a
-scene mentions this. It made the two largest scenes 1.15 and 1.17
-times as fast.
+Two lessons are built into this. They cost a day.
+
+- **The size of a shader costs, also where it does not run.**
+  With sampling, the formula ran 54 times instead of 466, and
+  the picture took half as long. Taking the formula out of the
+  tracer's shader altogether brought it to a third.
+- **Distance in empty space is geometry.** Before the gaps there
+  was a coarse grid of distances, divided by one number for its
+  steepness. A jump somewhere in a cake made that number 22, all
+  steps became 22 times too short, and rays gave up and flew
+  through the cake.
+
+`worthBaking` in `assemble.ts` picks the shapes: more than 60
+operations or a steepness of more than 3, and a box of less than
+0.35 square metres. The test "a shape traced from its samples
+stands where its formula says" compares both ways.
 
 ## Liquids
 

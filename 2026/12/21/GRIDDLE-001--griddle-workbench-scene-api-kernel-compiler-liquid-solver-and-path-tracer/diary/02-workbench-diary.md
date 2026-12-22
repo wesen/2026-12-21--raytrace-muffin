@@ -907,3 +907,46 @@ could at last be judged. On the way, tests and pictures found four faults in the
 ### Code review instructions
 - `src/render/bake.ts` from the top; `near` and `solids` in `src/render/kernel.ts`; `sink` in `src/api/drench.ts`.
 - `lockf -k out/gpu.lock node --test test/render.test.ts`, `node --test test/drench.test.ts`.
+
+## Step 17: Next to the photo
+
+With the render fast enough I could put it beside the photo and measure patches of colour. Most differences were in the scene:
+the stream was still falling in the picture but had stopped ten seconds earlier in the simulation. Correcting that broke the film
+in two places, and both faults had been there all along.
+
+### Prompt Context
+**User prompt (verbatim):** "are you still posting to slop?"
+
+**Assistant interpretation:** Confirm that the posts arrive, not only that the script says so. Work on the stack continues.
+
+**Inferred user intent:** To follow the work without having to ask.
+
+### What I did
+- Listed the log on the server (`slop on griddle-log post ls`): all posts had arrived, none waited in `out/unsent`.
+- From the second bounce on a glaze is at least 0.45 rough (`kernel.ts`): half the grain on plate and marble.
+- `scripts/hero.ts`: a long render that takes the GPU lock one turn at a time.
+- `drench.ts`: pockets without a way out are walls; deep syrup on a side moves by its real depth and runs off the edge; at the
+  end surface tension levels the drawn film (`draw`); pieces of less than 35 mm radius hang no ribbons.
+- `scene-dark`: poured to the end, a dome of syrup over the butter as part of the stream, less light from the right.
+
+### What didn't work
+- Splinters in the shine: I gave the solver the true curvature of the cake. It got worse, the curvature on a 1.25 mm grid is
+  mostly noise.
+- The bead on the butter: I ruled out film correctly, blamed a ribbon hanging from the butter correctly, then set the limit to
+  25 mm. The two cubes measure 28 mm, and the bead stayed.
+- `sheet 9 deepest mm 143.74 cell 72 128`: a drop had landed in a pocket of one cell in a gap of 0.3 mm.
+- 11 mm of syrup on an upright side: beyond 0.9 mm the solver let no more run off.
+- My first test of the levelling said 17% where I expected nearly all. The levelling was right. The test counted only cells
+  deeper than 0.3 mm and so left out the ridges.
+- My first test for pockets passed on the old solver too: the cover lay so low that nothing was open.
+
+### What I learned
+- Running each new test on the old code found two of three tests that proved nothing.
+- Chips of mirrored window are in the photo as well. Only their ragged outline was wrong.
+
+### What warrants a second pair of eyes
+- The film now takes 16.5 s for ten cakes (12.6 s before the deep cells on sides).
+- The dome over the butter is modelled by hand, not simulated.
+
+### Code review instructions
+- `draw`, `spill`, `sink` and the pockets at the end of `unroll` in `src/api/drench.ts`; `node --test test/drench.test.ts`.
