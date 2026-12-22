@@ -1200,7 +1200,7 @@ with rules, passes and the history of each value.
 
 - In the particle solver, films thinner than a cell come out
   lumpy, with holes. Use `drench` for syrup on food.
-- `drench` takes about 16 s for a stack of ten cakes.
+- `drench` takes about 11 s for a stack of ten cakes.
 - In the test with a coat on something light enters, two ways of
   sampling differ by 0.73% in blue. The limit is 1%.
 - In the brightest twentieth of the picture of a colour-splitting

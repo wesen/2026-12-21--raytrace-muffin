@@ -982,3 +982,9 @@ work on light before.
 ### What warrants a second pair of eyes
 - Hollows make the shape steeper. The samples follow it (`render.test.ts` compares both on a cake), but `settle` and `unroll`
   see it only as finely as their own grids.
+
+### Later in this step: the film in 11 seconds
+A profile of the film solver showed 46% of the time in the small steps for deep cells, all as short as the deepest single cell
+asks for. Two cells that exchange syrup can only come to one height, so the amount now follows from the exact answer for a pair,
+and the steps are three times as long: 16.4 s to 11.4 s for ten cakes, volumes per cake the same within 2% where there is
+more than 1 ml, film tests unchanged (`node --cpu-prof out/spike.ts ../src`).
