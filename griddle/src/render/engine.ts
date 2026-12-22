@@ -5,7 +5,7 @@ import { assemble } from './assemble.ts';
 import type { Assembled } from './assemble.ts';
 import { DENOISE, DISPLAY, TRACER } from './kernel.ts';
 import { LiquidRun, plan, FPS } from '../sim/run.ts';
-import { bake } from './bake.ts';
+import { bake, type Baked } from './bake.ts';
 import { BINS, INSPECT, SHOW, scale } from './inspect.ts';
 import type { Inspect, InspectReport } from './inspect.ts';
 import type { Problem } from '../problem.ts';
@@ -21,11 +21,11 @@ export class Engine {
   caustics: 'photons' | 'path' | 'off' = 'off';
   exposure = 1; metered = false; shaderErrors: string[] = []; problems: Problem[] = [];
   cam: { pos: number[]; look: number[] } | null = null; // an orbiting viewer, instead of the scene's own camera
-  private pipes = new Map<string, Promise<GPUComputePipeline>>(); private b: Record<string, GPUBuffer> = {}; private out!: GPUTexture; private none: GPUTexture; private atlas: GPUTexture; baking = true; bakeInfo = ''; private smp: GPUSampler;
+  private pipes = new Map<string, Promise<GPUComputePipeline>>(); private b: Record<string, GPUBuffer> = {}; private out!: GPUTexture; private none: GPUTexture; private blank: GPUTexture; private grids: Baked | null = null; baking = true; bakeInfo = ''; private smp: GPUSampler;
   private group: GPUBindGroup | null = null; private trace!: GPUComputePipeline; private shoot: GPUComputePipeline | null = null; private shootGroup: GPUBindGroup | null = null; private frame = 0;
   constructor(dev: GPUDevice) {
     this.dev = dev; this.smp = dev.createSampler({ magFilter: 'linear', minFilter: 'linear' });
-    this.none = dev.createTexture({ size: [1, 1, 1], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING }); this.atlas = this.none;
+    this.none = dev.createTexture({ size: [1, 1, 1], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING }); this.blank = dev.createTexture({ size: [1, 1], format: 'rg32uint', usage: GPUTextureUsage.TEXTURE_BINDING });
   }
   pipeline = (code: string, label: string, entryPoint = 'main'): Promise<GPUComputePipeline> => {
     const key = entryPoint + code; let p = this.pipes.get(key);
@@ -57,7 +57,7 @@ export class Engine {
   restart(): void { this.frame = 0; this.spp = 0; }
   /** take a new version of the scene. Only what changed is redone */
   async load(d: SceneData): Promise<LoadReport> {
-    const t0 = performance.now(), a = assemble(d), reused = this.asm?.shader === a.shader;
+    const t0 = performance.now(), a = assemble(d, this.baking), reused = this.asm?.shader === a.shader;
     const p = plan(d, a);
     const C = d.look.caustics, mapped = (C === 'auto' || C === 'photons') && d.lights.length > 0 && (a.targets.length > 0 || !!a.liquid?.med[3]);
     this.caustics = mapped ? 'photons' : C === 'path' ? 'path' : 'off';
@@ -71,9 +71,10 @@ export class Engine {
     this.restart();
     return { compiled: this.pipes.size, reused, ms: performance.now() - t0, simulated };
   }
+  /** the grids that stand in for costly shapes (bake.ts), as every shader that asks for distances wants them */
+  private stands(): GPUBindGroupEntry[] { const g = this.grids; return [{ binding: 11, resource: (g?.index ?? this.blank).createView() }, { binding: 19, resource: (g?.pool ?? this.none).createView() }]; }
   private async rebake(a: Assembled): Promise<void> {
-    const r = this.baking ? await bake(this.dev, a, this.pipeline) : null; if (this.atlas !== this.none) this.atlas.destroy();
-    this.atlas = r?.atlas ?? this.none; this.bakeInfo = r?.info ?? '';
+    this.grids?.free(); this.grids = this.baking ? await bake(this.dev, a, this.pipeline) : null; this.bakeInfo = this.grids?.info ?? '';
   }
   /** show the liquid at time t (seconds); simulates up to it if needed. Returns whether it is there yet */
   seek(t: number, budget = Infinity): boolean {
@@ -105,10 +106,10 @@ export class Engine {
     for (let i = 0; i < n; i++) {
       this.uniforms();
       const b = this.b;
-      this.group ??= this.dev.createBindGroup({ layout: this.trace.getBindGroupLayout(0), entries: [...[b.uni, b.slots, b.objs, b.lits, b.acc, b.aoa, b.aon].map((buffer, binding) => ({ binding, resource: { buffer } })), { binding: 7, resource: (this.run && this.run.shown >= 0 ? this.run.tex : this.none).createView() }, { binding: 8, resource: this.smp }, { binding: 9, resource: { buffer: b.grid } }, { binding: 10, resource: { buffer: b.pho } }, { binding: 11, resource: this.atlas.createView() }] });
+      this.group ??= this.dev.createBindGroup({ layout: this.trace.getBindGroupLayout(0), entries: [...[b.uni, b.slots, b.objs, b.lits, b.acc, b.aoa, b.aon].map((buffer, binding) => ({ binding, resource: { buffer } })), { binding: 7, resource: (this.run && this.run.shown >= 0 ? this.run.tex : this.none).createView() }, { binding: 8, resource: this.smp }, { binding: 9, resource: { buffer: b.grid } }, { binding: 10, resource: { buffer: b.pho } }, ...this.stands()] });
       const enc = this.dev.createCommandEncoder();
       if (this.shoot) {
-        this.shootGroup = this.dev.createBindGroup({ layout: this.shoot.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: b.uni } }, { binding: 1, resource: { buffer: b.slots } }, { binding: 2, resource: { buffer: b.objs } }, { binding: 3, resource: { buffer: b.lits } }, { binding: 7, resource: (this.run && this.run.shown >= 0 ? this.run.tex : this.none).createView() }, { binding: 8, resource: this.smp }, { binding: 9, resource: { buffer: b.grid } }, { binding: 10, resource: { buffer: b.pho } }, { binding: 11, resource: this.atlas.createView() }] });
+        this.shootGroup = this.dev.createBindGroup({ layout: this.shoot.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: b.uni } }, { binding: 1, resource: { buffer: b.slots } }, { binding: 2, resource: { buffer: b.objs } }, { binding: 3, resource: { buffer: b.lits } }, { binding: 7, resource: (this.run && this.run.shown >= 0 ? this.run.tex : this.none).createView() }, { binding: 8, resource: this.smp }, { binding: 9, resource: { buffer: b.grid } }, { binding: 10, resource: { buffer: b.pho } }, ...this.stands()] });
         enc.clearBuffer(b.grid); const q = enc.beginComputePass(); q.setPipeline(this.shoot); q.setBindGroup(0, this.shootGroup); q.dispatchWorkgroups(131072 / 64); q.end();
       }
       const c = enc.beginComputePass(); c.setPipeline(this.trace); c.setBindGroup(0, this.group); c.dispatchWorkgroups(Math.ceil(this.w / 8), Math.ceil(this.h / 8)); c.end();
@@ -156,7 +157,7 @@ export class Engine {
     const base = [buf(0, b.uni), buf(1, b.slots), buf(2, b.objs)], enc = this.dev.createCommandEncoder(); enc.clearBuffer(b.tally);
     const go = (k: number, entries: GPUBindGroupEntry[], x: number, y = 1) => { const c = enc.beginComputePass(); c.setPipeline(P[k]); c.setBindGroup(0, this.dev.createBindGroup({ layout: P[k].getBindGroupLayout(0), entries })); c.dispatchWorkgroups(x, y); c.end(); };
     const wx = Math.ceil(this.w / 8), wy = Math.ceil(this.h / 8), groups = Math.ceil((on ? p!.n : 0) / 64);
-    go(0, [...base, tex(7, on ? r!.tex : this.none), { binding: 8, resource: this.smp }, tex(11, this.atlas), buf(12, b.look), buf(13, b.clay)], wx, wy);
+    go(0, [...base, tex(7, on ? r!.tex : this.none), { binding: 8, resource: this.smp }, ...this.stands(), buf(12, b.look), buf(13, b.clay)], wx, wy);
     if (groups) go(1, [...base, buf(12, b.look), buf(14, now), buf(15, before), buf(16, b.dot), buf(17, b.tally)], Math.min(groups, 65535), Math.ceil(groups / 65535));
     go(2, [buf(0, b.uni), buf(12, b.look), buf(13, b.clay), buf(16, b.dot), tex(18, this.out)], wx, wy);
     this.dev.queue.submit([enc.finish()]); if (!on) return { screen: this.out, report: null };

@@ -82,7 +82,7 @@ export class ShapeImpl {
     if (!Number.isFinite(b.hi[0])) throw new Griddled({ code: 'unbounded', message: 'this displacement has no largest value, so the object has no size', hint: 'a division by something that can be zero is the usual cause', ...callSite() });
     return this._node('displace', [], [this.node], grow(this.node.box, Math.max(0, b.hi[0])), f);
   }
-  /** raise the top by a height that depends on p.x and p.z alone. Like displace, but remembered: settle bends what is under it, and a film from drench fills its hollows */
+  /** the small things on a surface, as a height: p => metres. Like displace, but remembered: settle bends what is under it, and a film from drench fills its hollows and shines in one piece */
   relief(f: Function): Shape { const s = this.displace(f); return s._with({ node: { ...s.node, relief: true } }); }
   /** melt together with another shape over a width k. Both stay where they were placed */
   blend(o: Shape, k: number): Shape { const n = this._seen(o); return this._node('blend', [metres('the blend width', k)], [this.node, n], grow(union(this.node.box, n.box), k / 4)); }

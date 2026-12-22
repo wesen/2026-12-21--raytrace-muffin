@@ -11,7 +11,7 @@
 import { LOSS } from './loss.ts';
 
 export const STRUCTS = /* wgsl */ `
-struct Obj { r0: vec4f, r1: vec4f, r2: vec4f, lo: vec4f, hi: vec4f, med: vec4f, ix: vec4u, fl: vec4u, bk: vec4f, bl: vec4f, }
+struct Obj { r0: vec4f, r1: vec4f, r2: vec4f, lo: vec4f, hi: vec4f, med: vec4f, ix: vec4u, fl: vec4u, bk: vec4f, }
 struct Light { a: vec4f, b: vec4f, c: vec4f, n: vec4f, L: vec4f, }
 struct Mat { color: vec3f, rough: f32, metal: f32, ior: f32, coat: f32, coatRough: f32, sheen: vec3f, film: f32, glow: vec3f, depth: f32, inside: vec3f, clear: f32, sigma: vec3f, bumpg: vec3f, }
 struct Uni {
@@ -23,7 +23,7 @@ struct Uni {
   count: vec4u,                                            // objects, lights
 }
 `;
-const PI = 'const PI: f32 = 3.14159265; const EPS: f32 = 3e-5; const FAR: f32 = 1e6; const LIQ: i32 = 1000;\n';
+const PI = 'const PI: f32 = 3.14159265; const EPS: f32 = 3e-5; const FAR: f32 = 1e6; const HAIR: f32 = 1.5e-4; const LIQ: i32 = 1000;\n';
 
 /** distances, shared by the tracer and by the solver's obstacle pass */
 export const FIELD = /* wgsl */ `
@@ -47,21 +47,37 @@ const WHITE = (() => {
 })();
 export const TRACER = PI + WHITE + LOSS + /* wgsl */ `
 // ---------------------------------------------------------------- baked shapes
-// A shape that costs a lot is sampled into a 3D texture when the scene loads (see bake.ts). Reading that is one fetch. It
-// is a little wrong, by at most ob.bk.w, so it decides only where the surface is farther away than twice that; in the thin
-// skin that remains, the shape itself is asked. ob.bk: corner in the shape's space, error; ob.bl: size of a voxel, voxels; ob.fl.zw: slab and channel.
-fn baked(ob: Obj, q: vec3f) -> f32 {
-  let n = vec3f(textureDimensions(atlas)); let c = clamp((q - ob.bk.xyz) / ob.bl.x, vec3f(0.5), ob.bl.yzw - 0.5);
-  return textureSampleLevel(atlas, liqSmp, (c.xzy + vec3f(0.0, 0.0, bitcast<f32>(ob.fl.z))) / n, 0.0)[ob.fl.w];
-}
-/** distance in the shape's own space, by the cheapest way that is good enough here */
+// A shape that costs a lot is sampled into blocks along its surface when the scene loads (see bake.ts). ob.bk: the corner of its box in
+// its own space, and where its part of the index begins, plus one; 0 if it is not sampled.
+fn sampled(ob: Obj) -> bool { return bitcast<u32>(ob.bk.w) != 0u; }
+fn entry(i: u32) -> vec2u { return textureLoad(index, vec2u(i % 2048u, i / 2048u), 0).xy; }
+/** how far one can go from q, in the shape's own space, and not meet its surface; negative inside. A costly shape is asked by
+ *  its blocks alone (bake.ts): along the surface by the samples and how steep they are, elsewhere by how far the next block is.
+ *  Others are asked by their formula, which only knows how steep they could be at worst */
 fn near(ob: Obj, q: vec3f) -> f32 {
-  if (ob.bk.w > 0.0) { let c = baked(ob, q); if (abs(c) > 2.0 * ob.bk.w) { return c - sign(c) * ob.bk.w; } }
-  return sdfD(ob.ix.x, q, ob.ix.y);
+  if (!sampled(ob)) { return sdfR(ob.ix.x, q, ob.ix.y) * ob.lo.w; }
+  let at = bitcast<u32>(ob.bk.w) - 1u; let H = entry(at); let size = 8.0 * bitcast<f32>(H.y); let dim = vec3u(H.x & 1023u, (H.x >> 10u) & 1023u, H.x >> 20u);
+  let c = clamp((q - ob.bk.xyz) / size, vec3f(0.0), vec3f(dim) - 1e-3); let i = vec3u(c); let e = entry(at + 1u + i.x + dim.x * (i.y + dim.y * i.z));
+  if (e.x == 0u) { return size * max(f32(e.y >> 2u) / 64.0, 0.25) * select(1.0, -1.0, (e.y & 3u) == 2u); }
+  let n = textureDimensions(pool); let w = n / 9u; let k = e.x - 1u; let b = k >> 2u; let o = 9u * vec3u(b % w.x, (b / w.x) % w.y, b / (w.x * w.y));
+  let v = textureSampleLevel(pool, liqSmp, (vec3f(o) + (c - vec3f(i)) * 8.0 + 0.5) / vec3f(n), 0.0)[k & 3u];
+  return clamp(v * 1000.0 / f32(e.y), -size, size);
 }
 var<private> rs: u32;
 fn rnd() -> f32 { rs = rs * 747796405u + 2891336453u; let w = ((rs >> ((rs >> 28u) + 4u)) ^ rs) * 277803737u; return f32(((w >> 22u) ^ w) >> 8u) / 16777216.0; }
 fn rnd2() -> vec2f { let a = rnd(); return vec2f(a, rnd()); }
+// Numbers that cover the square evenly, whatever the count so far: a Sobol sequence, scrambled anew for every pixel and every
+// use (Burley 2020, after Owen and Laine-Karras). Half-shadows, blur and edges then settle many times faster than with dice.
+// Each use shuffles the order of the samples too, so no two uses move in step
+var<private> pix: vec2u;
+fn scrambled(x0: u32, seed: u32) -> u32 { var x = reverseBits(x0); x ^= x * 0x3d20adeau; x += seed; x *= (seed >> 16u) | 1u; x ^= x * 0x05526c56u; x ^= x * 0x53a22864u; return reverseBits(x); }
+fn even2(turn: u32) -> vec2f {
+  let h = pcg3(vec3u(pix, turn + 977u * u32(U.seed))); var i = scrambled(u32(U.frame), h.x); let a = reverseBits(i);
+  var b = 0u; for (var v = 0x80000000u; i != 0u; i >>= 1u) { if ((i & 1u) != 0u) { b ^= v; } v ^= v >> 1u; }
+  return vec2f(vec2u(scrambled(a, h.y), scrambled(b, h.z)) >> vec2u(8u)) / 16777216.0;
+}
+/** even numbers where they matter, at the first two surfaces, and dice after that */
+fn pick2(b: i32, turn: u32) -> vec2f { if (b < 2) { return even2(2u + u32(b) * 5u + turn); } return rnd2(); }
 fn lum(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 fn basis(n: vec3f) -> mat3x3f { let s = select(-1.0, 1.0, n.z >= 0.0); let a = -1.0 / (s + n.z); let b = n.x * n.y * a; return mat3x3f(vec3f(1.0 + s * n.x * n.x * a, s * b, -s * n.x), vec3f(b, s + n.y * n.y * a, -n.y), n); }
 fn cosine(n: vec3f, u: vec2f) -> vec3f { let r = sqrt(u.x); let a = 2.0 * PI * u.y; return basis(n) * vec3f(r * cos(a), r * sin(a), sqrt(max(0.0, 1.0 - u.x))); }
@@ -98,40 +114,53 @@ fn marchLiquid(ro: vec3f, rd: vec3f, inv: vec3f, tmin: f32, tmax: f32) -> f32 {
 }
 
 // ---------------------------------------------------------------- solids
-fn march(ob: Obj, ro: vec3f, rd: vec3f, t0: f32, t1: f32) -> f32 {
-  let o = toLocal(ob, ro); let v = dirLocal(ob, rd);
-  var t = t0; var last = t0; var d = 0.0; var side = 0.0;
-  var phase = 0;        // 0: first look, 1: stepping, 2 and 3: closing in on a crossing (regula falsi)
-  var a = 0.0; var b = 0.0; var fa = 0.0; var fb = 0.0;
-  for (var i = 0; i < 224; i++) {
-    // the only call to the shapes in here: a GPU compiler copies all of them into each place that asks for a distance
-    let e = near(ob, o + v * t);
-    if (phase >= 2) {
-      if (e * side < 0.0) { b = t; fb = e; } else { a = t; fa = e; }
-      if (phase == 3) { return a; } phase = 3; t = a + (b - a) * abs(fa) / max(abs(fa) + abs(fb), 1e-12); continue;
-    }
-    if (phase == 0) { side = select(-1.0, 1.0, e >= -2.0 * EPS); phase = 1;
-      if (side < 0.0 && (ob.fl.x & 1u) == 0u) { return t0; } // starting inside something solid: a contact point. It is dark there
-    } else if (e * side < 0.0) { a = last; b = t; fa = d; fb = e; phase = 2; t = a + (b - a) * abs(fa) / max(abs(fa) + abs(fb), 1e-12); continue; }
-    last = t; d = e; t += max(abs(d) * ob.lo.w, 0.4 * EPS + t * 1e-5);
-    if (t > t1) { return FAR; }
-  }
-  return FAR;
-}
 struct Hit { t: f32, obj: i32, }
-fn trace(ro: vec3f, rd: vec3f, tmax: f32) -> Hit {
-  let inv = 1.0 / select(rd, vec3f(1e-9), abs(rd) < vec3f(1e-9));
-  var h = Hit(tmax, -1);
-  for (var i = 0u; i < U.count.x; i++) {
-    let ob = OBJ[i]; let s = slab(ro, inv, ob.lo.xyz, ob.hi.xyz);
-    let t0 = max(s.x, 0.0); let t1 = min(s.y, h.t);
-    if (t0 >= t1) { continue; }
-    let t = march(ob, ro, rd, t0, t1);
-    if (t < h.t) { h = Hit(t, i32(i)); }
+/** The nearest solid along a ray; with "any", the first one found that lets no light through.
+ *  One loop for all of it: every turn asks one distance, for whichever object this ray has come to. Were it a loop over objects
+ *  with a loop of steps inside, all rays of a group would wait at every object for the slowest of them, and a stack of pancakes
+ *  has forty objects. The nearest box comes first, so that most of those behind a hit are never asked */
+fn solids(ro: vec3f, rd: vec3f, tmax: f32, any: bool) -> Hit {
+  let inv = 1.0 / select(rd, vec3f(1e-9), abs(rd) < vec3f(1e-9)); var h = Hit(tmax, -1);
+  for (var base = 0u; base < U.count.x; base += 32u) {
+    var open = 0u; for (var k = 0u; k < min(32u, U.count.x - base); k++) { let s = slab(ro, inv, OBJ[base + k].lo.xyz, OBJ[base + k].hi.xyz); if (max(s.x, 0.0) < min(s.y, h.t)) { open |= 1u << k; } }
+    var i = -1; var o = vec3f(0.0); var v = vec3f(0.0); var t = 0.0; var t1 = 0.0; var last = 0.0; var d = 0.0; var side = 0.0; var steps = 0;
+    var phase = 0;        // 0: first look, 1: stepping, 2 and 3: closing in on a crossing (regula falsi)
+    var a = 0.0; var b = 0.0; var fa = 0.0; var fb = 0.0;
+    loop {
+      if (i < 0) {
+        var best = h.t; var rest = open;
+        while (rest != 0u) { let k = firstTrailingBit(rest); rest &= rest - 1u; let s = slab(ro, inv, OBJ[base + k].lo.xyz, OBJ[base + k].hi.xyz); let e = max(s.x, 0.0); if (e < best) { best = e; i = i32(base + k); t1 = s.y; } }
+        if (i < 0) { break; }
+        open &= ~(1u << (u32(i) - base)); o = toLocal(OBJ[i], ro); v = dirLocal(OBJ[i], rd); t = best; t1 = min(t1, h.t); phase = 0; steps = 0;
+      }
+      // the only call to the shapes in here: a GPU compiler copies all of them into each place that asks for a distance
+      let e = near(OBJ[i], o + v * t); var end = -1.0; steps++;
+      if (phase >= 2) {
+        if (e * side < 0.0) { b = t; fb = e; } else { a = t; fa = e; }
+        if (phase == 3) { end = a; } phase = 3; t = a + (b - a) * abs(fa) / max(abs(fa) + abs(fb), 1e-12);
+      } else if (phase == 1 && e * side < 0.0) { a = last; b = t; fa = d; fb = e; phase = 2; t = a + (b - a) * abs(fa) / max(abs(fa) + abs(fb), 1e-12); }
+      else {
+        if (phase == 0) {
+          side = select(-1.0, 1.0, e >= -2.0 * EPS); phase = 1;
+          // starting inside something solid: a contact point. It is dark there. But a ray that sets out from a sampled surface was
+          // pushed off along the exact normal, and may still be a hair inside: it gets a few steps to come out
+          if (side < 0.0 && (OBJ[i].fl.x & 1u) == 0u) { if (sampled(OBJ[i]) && e > -HAIR && steps < 10) { phase = 0; } else { end = 0.0; } }
+        }
+        last = t; d = e; t += max(abs(d), 0.4 * EPS + t * 1e-5);
+        if (end < 0.0 && (t > t1 || steps > 224)) { i = -1; }
+      }
+      if (end >= 0.0) { if (end < h.t) { h = Hit(end, i); if (any && (OBJ[i].fl.x & 1u) == 0u) { return h; } } i = -1; }
+    }
   }
-  if (U.liqLo.w > 0.5) { let t = marchLiquid(ro, rd, inv, 0.0, h.t); if (t < h.t) { h = Hit(t, LIQ); } }
   return h;
 }
+fn trace(ro: vec3f, rd: vec3f, tmax: f32, any: bool) -> Hit {
+  var h = solids(ro, rd, tmax, any);
+  if (U.liqLo.w > 0.5) { let t = marchLiquid(ro, rd, 1.0 / select(rd, vec3f(1e-9), abs(rd) < vec3f(1e-9)), 0.0, h.t); if (t < h.t) { h = Hit(t, LIQ); } }
+  return h;
+}
+/** the way out, from four distances. One place asks for them, or the shapes would be copied in four times */
+fn around(ob: Obj, q: vec3f) -> vec3f { var g = vec3f(0.0); for (var k = 0; k < 4; k++) { let c = vec3f(select(-1.0, 1.0, k == 0 || k == 3), select(-1.0, 1.0, k == 2 || k == 3), select(-1.0, 1.0, k == 1 || k == 3)); g += c * near(ob, q + c * 1e-4); } return g; }
 /** the outward normal of what was hit */
 fn normalAt(obj: i32, p: vec3f) -> vec3f {
   if (obj == LIQ) { return liqGrad(p); }
@@ -140,7 +169,7 @@ fn normalAt(obj: i32, p: vec3f) -> vec3f {
   if ((ob.fl.x & 2u) != 0u) { g = sdfG(ob.ix.x, q, ob.ix.y); }
   // on a flat face the distance can be exactly 0, and max(q, 0) and min(q, 0) both have slope 0 there: ask the neighbourhood.
   // A made-up normal is worse than a coarse one: light in glass is moved along it, and got stuck in the wall for good
-  if (!(dot(g, g) > 1e-12)) { g = vec3f(0.0); for (var k = 0; k < 4; k++) { let c = vec3f(select(-1.0, 1.0, k == 0 || k == 3), select(-1.0, 1.0, k == 2 || k == 3), select(-1.0, 1.0, k == 1 || k == 3)); g += c * sdfD(ob.ix.x, q + c * 1e-4, ob.ix.y); } }
+  if (!(dot(g, g) > 1e-12)) { g = around(ob, q); }
   let l = length(g); return select(vec3f(0.0, 1.0, 0.0), dirWorld(ob, g / max(l, 1e-12)), l > 1e-12);
 }
 /** which clear thing contains p: solids before liquids, earlier before later */
@@ -287,11 +316,11 @@ fn sampleSurface(l: Lobes, wo: vec3f, u: f32, v: vec2f) -> vec3f {
 fn arrives(p: vec3f, w: vec3f, dist: f32, start: i32) -> vec3f {
   var ro = p; var left = dist; var T = vec3f(1.0); var m = start;
   for (var k = 0; k < 10; k++) {
-    let h = trace(ro, w, left);
+    let h = trace(ro, w, left, true);
     if (m >= 0) { T *= exp(-med(m).xyz * min(h.t, left)); }
     if (h.obj < 0) { return T; }
     if (!isClear(h.obj) || U.skyH.w < 0.5 || U.skyH.w > 1.5) { return vec3f(0.0); }
-    let q = ro + w * h.t; let n = normalAt(h.obj, q); let into = dot(w, n) < 0.0;
+    let q = ro + w * h.t; var n = liqGrad(q); if (h.obj != LIQ) { n = normalize(dirWorld(OBJ[h.obj], around(OBJ[h.obj], toLocal(OBJ[h.obj], q))) + vec3f(1e-12)); } let into = dot(w, n) < 0.0;
     let nq = q - n * select(-1.0, 1.0, into) * 2.0 * EPS; let nm = mediumAt(nq);
     if (nm != m) { T *= 1.0 - fresnel(dot(w, n), max(med(nm).w / med(m).w, med(m).w / med(nm).w)); }
     m = nm; left -= h.t; ro = nq;
@@ -311,8 +340,17 @@ fn walk(i: i32, p0: vec3f, n0: vec3f, mfp: f32, tint: vec3f) -> Walk {
   // than the mean path, so a gap that is missed is one that light would cross anyway. The distance is asked for in one place
   // only, whatever the walk is doing: Metal copies the whole scene into every place that asks
   var ask = p; var doing = 0; var a = p; var b = p; var halved = 0; var go = 0.0; // doing: 0 getting in, 1 wandering, 2 finding the way out
-  for (var k = 0; k < 700 && hits < 400; k++) {
-    let within = near(ob, ask) < 0.0;
+  // The last answer also says how far away the surface is at least: inside that ball nothing needs to be asked. And a graphics
+  // card waits for the slowest of its pixels, so the longest walks, one in twelve, end early (see the last line)
+  var home = p; var free = -1.0;
+  for (var k = 0; k < 90 && hits < 160; k++) {
+    if (doing == 1) { for (var j = 0; j < 40; j++) {
+      if (length(ask - home) >= free) { break; }
+      p = ask; left -= go;
+      if (left <= 0.0) { left = -log(1.0 - rnd()) * mfp; beta *= alb; hits++; let z = 1.0 - 2.0 * rnd(); let t = 2.0 * PI * rnd(); let s = sqrt(max(0.0, 1.0 - z * z)); d = vec3f(s * cos(t), s * sin(t), z); }
+      go = min(left, mfp); ask = p + d * go;
+    } }
+    let far = near(ob, ask); let within = far < 0.0;
     if (doing == 2) {
       if (within) { a = ask; } else { b = ask; } halved++;
       if (halved > 8) { let w = dirWorld(ob, b) + vec3f(ob.r0.w, ob.r1.w, ob.r2.w); return Walk(w, normalAt(i, w), beta, true); }
@@ -322,7 +360,7 @@ fn walk(i: i32, p0: vec3f, n0: vec3f, mfp: f32, tint: vec3f) -> Walk {
       if (doing == 0) { if (k > 3) { break; } ask -= dirLocal(ob, n0) * EPS * 2.0; continue; }
       a = p; b = ask; doing = 2; ask = 0.5 * (a + b); continue;
     }
-    p = ask; left -= go; doing = 1;
+    p = ask; left -= go; doing = 1; home = p; free = -far;
     if (left <= 0.0) {
       left = -log(1.0 - rnd()) * mfp; beta *= alb; hits++;
       let z = 1.0 - 2.0 * rnd(); let t = 2.0 * PI * rnd(); let s = sqrt(max(0.0, 1.0 - z * z)); d = vec3f(s * cos(t), s * sin(t), z);
@@ -370,7 +408,7 @@ fn photons(@builtin(global_invocation_id) id: vec3u) {
   if (pdf <= 0.0) { return; }
   var beta = l.L.xyz * dot(rd, n) * all / (lum(l.L.xyz) * pdf * f32(PHOTONS)); var m = mediumAt(ro); var met = false;
   for (var step = 0; step < 32; step++) {
-    let h = trace(ro, rd, FAR); if (h.obj < 0) { return; } if (m >= 0) { beta *= exp(-med(m).xyz * min(h.t, 10.0)); }
+    let h = trace(ro, rd, FAR, false); if (h.obj < 0) { return; } if (m >= 0) { beta *= exp(-med(m).xyz * min(h.t, 10.0)); }
     let p = ro + rd * h.t; let g = normalAt(h.obj, p); let side = select(-1.0, 1.0, dot(rd, g) < 0.0);
     if (isClear(h.obj)) {
       let far = p - g * side * 2.0 * EPS; let to = mediumAt(far); if (to == m) { ro = far; continue; }
@@ -408,7 +446,7 @@ fn radiance(ro0: vec3f, rd0: vec3f) -> Sample {
   var landed = false;  // the path has touched something matt, and only mirrors and glass since
   var b = 0;
   for (var step = 0; step < 48; step++) {
-    let h = trace(ro, rd, FAR); let lh = hitLight(ro, rd, h.t, step == 0);
+    let h = trace(ro, rd, FAR, false); let lh = hitLight(ro, rd, h.t, step == 0);
     let t = min(h.t, lh.t); dist += min(t, 1e3);
     if (m >= 0) { beta *= exp(-med(m).xyz * min(t, 10.0)); if (!guides) { see *= exp(-med(m).xyz * min(t, 10.0)); } }
     if (lh.i >= 0) {
@@ -430,7 +468,11 @@ fn radiance(ro0: vec3f, rd0: vec3f) -> Sample {
       if (rough > 0.02) { let B = basis(f); f = B * facet(-rd * B, rough * rough, rnd2()); }
       beta *= part(m, to); let eta = iorOf(to) / iorOf(m); let c = -dot(rd, f); let F = fresnel(c, eta);
       if (!guides && (F > 0.5 || step > 6)) { out.alb = see; out.n = n * side; out.depth = dist; guides = true; }
-      if (rnd() < F) { rd = reflect(rd, f); if (dot(rd, n * side) <= 0.0) { break; } ro = p + n * side * 2.0 * EPS; if (photons && landed) { bent = true; } else { asked = false; } }
+      // 4% of the light is mirrored, but it may be a window's. Asked one time in 25 it is grain, so the first two surfaces the camera
+      // sees are asked more often, and what comes back counts for less
+      var ask = F; if (b == 0 && step < 2) { ask = max(F, select(0.15, 0.35, step == 0)); }
+      var dice = rnd(); if (step < 2) { dice = even2(12u + u32(step)).x; } let mirror = dice < ask; beta *= select((1.0 - F) / max(1.0 - ask, 1e-6), F / ask, mirror);
+      if (mirror) { rd = reflect(rd, f); if (dot(rd, n * side) <= 0.0) { break; } ro = p + n * side * 2.0 * EPS; if (photons && landed) { bent = true; } else { asked = false; } }
       else { rd = normalize(refract(rd, f, 1.0 / eta)); if (dot(rd, n * side) >= 0.0) { break; } ro = far; m = to; if (straight && landed) { bent = true; } else { asked = false; } }
       continue;
     }
@@ -448,8 +490,12 @@ fn radiance(ro0: vec3f, rd0: vec3f) -> Sample {
     var at = p; // light wanders inside only where the camera can see it do so; later bounces get a matt surface of the same colour
     if (b > 0 && M.depth > 0.0) { M.color *= 0.5 + 0.5 * M.inside; M.depth = 0.0; }
     let through = M.depth > 0.0 && h.obj != LIQ; var tone = vec3f(1.0); var inside = false;
-    let sent = clamp(l.Fc + (1.0 - l.Fc) * lum(l.F), 1e-3, 0.999); let bounce = max(sent, select(0.0, 0.34 * M.coat, b == 0 && M.coatRough < 0.25));
-    if (through) { inside = rnd() > bounce; if (inside) { beta *= (1.0 - sent) / (1.0 - bounce); } else { beta /= bounce; let on = l.pc + l.ps; l.pc /= on; l.ps /= on; } }
+    let sent = clamp(l.Fc + (1.0 - l.Fc) * lum(l.F), 1e-3, 0.5); let bounce = max(sent, select(0.0, 0.34 * M.coat, b == 0 && M.coatRough < 0.25));
+    let way = pick2(b, 0u); if (through) { inside = way.x > bounce; if (inside) {
+      // what the shine leaves for the body depends on the facets, as for a matt surface: one direction, drawn at random, stands
+      // for all. Taking it off for the surface as a whole is far too much where a rough skin is seen from the side, and crumb was dark there
+      let v = pick2(b, 4u); let c = sqrt(v.x); let q = vec3f(c * cos(2.0 * PI * v.y), c * sin(2.0 * PI * v.y), sqrt(max(0.0, 1.0 - v.x)));
+      var F = schlick(l.f0, clamp(dot(wo, normalize(wo + q)), 0.0, 1.0)); if (M.film > 0.0) { F = l.F; } beta *= (1.0 - l.Fc) * (1.0 - F) / (1.0 - bounce); } else { beta /= bounce; let on = l.pc + l.ps; l.pc /= on; l.ps /= on; } }
     if (inside) {
       // into the body: come out somewhere else as soft light, tinted by the skin on the way in and on the way out
       let w = walk(h.obj, p, n, M.depth, M.inside); if (!w.ok) { break; }
@@ -461,8 +507,8 @@ fn radiance(ro0: vec3f, rd0: vec3f) -> Sample {
     // lamps, asked directly
     let total = reachAll(fromA);
     if (total > 0.0 && !mapped) {
-      var i = 0; var u = rnd() * total; for (; i < nl - 1; i++) { u -= reach(i, fromA); if (u < 0.0) { break; } }
-      let share = reach(i, fromA) / total; let a = aimAt(i, fromA, rnd2()); let wi = a.xyz * B;
+      var i = 0; let spot = pick2(b, 1u); var u = pick2(b, 2u).x * total; for (; i < nl - 1; i++) { u -= reach(i, fromA); if (u < 0.0) { break; } }
+      let share = reach(i, fromA) / total; let a = aimAt(i, fromA, spot); let wi = a.xyz * B;
       if (a.w > 0.0 && wi.z > 0.0 && share > 0.0) {
         var f: vec4f;
         if (inside) { f = vec4f(tone * wi.z / PI, wi.z / PI); } else { f = evalSurface(M, l, wo, wi, !through); }
@@ -473,9 +519,9 @@ fn radiance(ro0: vec3f, rd0: vec3f) -> Sample {
       }
     }
     // and on
-    if (inside) { rd = cosine(n, rnd2()); pdf = max(dot(rd, n), 0.0) / PI; beta *= tone; own = vec3f(0.0); }
+    if (inside) { rd = cosine(n, pick2(b, 3u)); pdf = max(dot(rd, n), 0.0) / PI; beta *= tone; own = vec3f(0.0); }
     else {
-      let wi = sampleSurface(l, wo, rnd(), rnd2()); if (wi.z <= 0.0) { break; }
+      let wi = sampleSurface(l, wo, way.y, pick2(b, 3u)); if (wi.z <= 0.0) { break; }
       let f = evalSurface(M, l, wo, wi, !through); if (f.w <= 0.0) { break; }
       beta *= f.xyz / f.w; pdf = f.w; rd = B * wi;
       if (photons && !mirror) { // exactly what the gathered light was multiplied by, taken off
@@ -496,7 +542,7 @@ fn lampsThroughLens(f: vec3f) -> vec3f { // f: the point in focus that this pixe
     let l = LIT[i]; let u = rnd2(); let r = l.b.w * sqrt(u.x); let a = 2.0 * PI * u.y; let q = l.a.xyz + (U.camX.xyz * cos(a) + U.camY.xyz * sin(a)) * r;
     let z = dot(q - U.camP.xyz, U.camZ.xyz); let x = f - (q - f) * U.camY.w / (z - U.camY.w); let o = x - U.camP.xyz;
     if (!insideIris(vec2f(dot(o, U.camX.xyz), dot(o, U.camY.xyz)) / U.camP.w)) { continue; }
-    let d = q - x; let far = length(d); if (trace(x, d / far, far - 1.01 * l.b.w).obj < 0) { sum += l.L.xyz * w; }
+    let d = q - x; let far = length(d); if (trace(x, d / far, far - 1.01 * l.b.w, true).obj < 0) { sum += l.L.xyz * w; }
   }
   return sum;
 }
@@ -510,9 +556,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   if (f32(id.x) >= U.res.x || f32(id.y) >= U.res.y) { return; }
   let ix = id.y * u32(U.res.x) + id.x;
   rs = pcg3(vec3u(id.x, id.y, u32(U.frame) + u32(U.seed) * 65536u)).x;
-  hue = fract(f32(pcg3(vec3u(id.xy, 5u)).x >> 8u) / 16777216.0 + U.frame * 0.61803399);
-  let q = ((vec2f(id.xy) + rnd2()) / U.res * 2.0 - 1.0) * vec2f(1.0, -U.res.y / U.res.x) * U.camX.w;
-  let d = U.camZ.xyz + U.camX.xyz * q.x + U.camY.xyz * q.y; let lens = iris(rnd2(), U.camZ.w) * U.camP.w;
+  pix = id.xy; hue = fract(f32(pcg3(vec3u(id.xy, 5u)).x >> 8u) / 16777216.0 + U.frame * 0.61803399);
+  let q = ((vec2f(id.xy) + even2(0u)) / U.res * 2.0 - 1.0) * vec2f(1.0, -U.res.y / U.res.x) * U.camX.w;
+  let d = U.camZ.xyz + U.camX.xyz * q.x + U.camY.xyz * q.y; let lens = iris(even2(1u), U.camZ.w) * U.camP.w;
   let ro = U.camP.xyz + U.camX.xyz * lens.x + U.camY.xyz * lens.y; let rd = normalize(U.camP.xyz + d * U.camY.w - ro);
   var s = radiance(ro, rd); s.L += lampsThroughLens(U.camP.xyz + d * U.camY.w); if (any(s.L != s.L)) { s.L = vec3f(0.0); }
   let first = U.frame < 0.5;

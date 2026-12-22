@@ -20,7 +20,8 @@ test('a viscous puddle spreads as Huppert found in 1982', t => {
   const V = 6e-6, mu = 1, radius = (T: number) => { const { sheets: [s] } = pour(NONE, `volume: ${V}, viscosity: ${mu}, seconds: ${T}, pouring: ${T / 1000}, tension: 0, angle: 0, soak: 0`); let a = 0; for (let i = 0; i < s.n ** 2; i++) if (s.depth[i] > 6e-5) a += s.dx ** 2; return Math.sqrt(a / Math.PI); };
   const theory = (T: number) => 0.894 * ((RHO * G * V ** 3) / (3 * mu)) ** (1 / 8) * T ** (1 / 8), T = [60, 240], R = T.map(radius);
   t.diagnostic(T.map((x, i) => `${x} s: ${(R[i] * 1e3).toFixed(1)} mm, theory ${(theory(x) * 1e3).toFixed(1)}`).join('; '));
-  T.forEach((x, i) => assert.ok(Math.abs(R[i] / theory(x) - 1) < 0.04, `${R[i]} against ${theory(x)}`)); assert.ok(Math.abs(Math.log(R[1] / R[0]) / Math.log(4) - 1 / 8) < 0.02);
+  T.forEach((x, i) => assert.ok(Math.abs(R[i] - theory(x)) < 2.2e-3, // one cell of the dish: the radius is counted in cells
+    `${R[i]} against ${theory(x)}`)); assert.ok(Math.abs(Math.log(R[1] / R[0]) / Math.log(4) - 1 / 8) < 0.02);
 });
 test('a puddle at rest is as deep as its contact angle says', t => {
   // 2 sqrt(sigma / rho g) sin(theta / 2). The angle varies from place to place in the solver, as on real food, so the match is rough

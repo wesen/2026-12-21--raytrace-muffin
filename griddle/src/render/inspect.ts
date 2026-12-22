@@ -52,7 +52,7 @@ fn clay(i: i32) -> vec3f { let k = vec3f(pcg3(vec3u(u32(i), 7u, 3u)) >> vec3u(24
     if (s.x < 0.0) { let ring = 1.0 - 0.12 * step(0.9, fract(-s.x / 0.002)); seen = clay(i32(s.y)) * 0.55 * ring; if (s.x > -1.2 * pixel * t) { seen = vec3f(0.95); } CLAY[id.y * u32(U.res.x) + id.x] = vec4f(mix(seen, over.rgb, over.a), t); return; }
   }
   var hit = -1;
-  for (var i = 0u; i < U.count.x; i++) { let ob = OBJ[i]; let s = slab(ro, inv, ob.lo.xyz, ob.hi.xyz); let t0 = max(s.x, from0); let t1 = min(s.y, depth); if (t0 >= t1) { continue; } let t = march(ob, ro, rd, t0, t1); if (t < depth) { depth = t; hit = i32(i); } }
+  let met = solids(ro + rd * from0, rd, depth - from0, false); if (met.obj >= 0) { depth = from0 + met.t; hit = met.obj; }
   if (hit >= 0) { let n = normalAt(hit, ro + rd * depth); let l = 0.35 + 0.65 * max(0.0, dot(n, normalize(vec3f(-0.4, 0.8, 0.35)))); seen = clay(hit) * l * mix(1.0, 0.75, step(0.0, -dot(n, -rd))); }
   if (I.surface != 0u && I.axis < 0 && U.liqLo.w > 0.5) { let t = marchLiquid(ro, rd, inv, 0.0, depth); if (t < depth) { let n = liqGrad(ro + rd * t); let k = abs(dot(n, rd)); over = vec4f(mix(vec3f(0.8, 0.9, 1.0), vec3f(0.2, 0.45, 0.85), k), 0.75 - 0.45 * k); } }
   CLAY[id.y * u32(U.res.x) + id.x] = vec4f(mix(seen, over.rgb, over.a), depth);

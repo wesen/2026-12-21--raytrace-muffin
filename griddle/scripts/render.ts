@@ -11,9 +11,10 @@ try {
   const e = await nodeEngine(); e.resize(w, h); const r = await e.load(d), t2 = performance.now();
   for (const p of [...d.problems, ...e.problems]) console.log(`${p.severity}: ${p.message}${p.hint ? ` (${p.hint})` : ''}`);
   const T = +arg('t', String(d.show)); await e.reach(T); const t3 = performance.now();
-  e.sample(2); if (!e.metered) await e.meter(); e.restart();
+  // the driver compiles a shader when it first runs: that is waited for here, or it would count as sampling
+  e.sample(1); await e.idle(); const warm = performance.now(); if (!e.metered) { e.sample(1); await e.meter(); } e.restart(); const t3b = performance.now();
   const until = performance.now() + 1000 * +arg('secs', '40'); for (let i = 0; i < spp && performance.now() < until; i += 4) { e.sample(Math.min(4, spp - i)); await e.idle(); } const t4 = performance.now();
   const out = arg('out', `out/${basename(file).replace(/\..*/, '')}.png`); mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, png(w, h, await e.pixels({ view: +arg('view', '0') as any, denoise: !process.argv.includes('--raw') })));
-  console.log(`${out}  build ${(t1 - t0).toFixed(0)} ms · shader+load ${(t2 - t1).toFixed(0)} ms · liquid ${(t3 - t2).toFixed(0)} ms${e.run ? ` (${e.run.plan.n} particles, ${e.run.plan.dim.join('×')} cells, ${e.run.plan.perFrame} steps/frame, dt ${(e.run.plan.dt * 1e6).toFixed(0)} µs)` : ''} · ${((t4 - t3) / spp).toFixed(1)} ms/sample · ${e.asm!.nObjects} objects, ${e.asm!.programs.length} programs, ${e.asm!.shader.split('\n').length} lines · exposure ${e.exposure.toFixed(3)}`);
+  console.log(`${out}  build ${(t1 - t0).toFixed(0)} ms · shader+load ${(t2 - t1).toFixed(0)} ms · liquid ${(t3 - t2).toFixed(0)} ms${e.run ? ` (${e.run.plan.n} particles, ${e.run.plan.dim.join('×')} cells, ${e.run.plan.perFrame} steps/frame, dt ${(e.run.plan.dt * 1e6).toFixed(0)} µs)` : ''} · first run ${(warm - t3).toFixed(0)} ms · ${e.spp} samples, ${((t4 - t3b) / e.spp).toFixed(1)} ms each · ${e.asm!.nObjects} objects, ${e.asm!.programs.length} programs, ${e.asm!.shader.split('\n').length} lines · exposure ${e.exposure.toFixed(3)}`);
 } catch (x: any) { const p = toProblem(x); console.error(`${p.severity} ${p.code}${p.line ? ` at ${p.file ?? ''}:${p.line}:${p.col}` : ''}: ${p.message}${p.hint ? `\n  ${p.hint}` : ''}`); if (p.code === 'thrown') console.error(x.stack); process.exit(1); }
 process.exit();

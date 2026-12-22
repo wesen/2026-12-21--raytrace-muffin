@@ -17,13 +17,13 @@ interface Look {
   coat: Field; coatRough: Field; sheen: Field; sheenColor: Field; film: Field; glow: Field; glowPower: number;
   depth: Field; inside: Field; clear: boolean; tint: Field; tintAt: number; abbe: number; bump: Function | null;
   wet: Field | null; wetTint: Field; wetAt: number; wetOver: Function | null; cloud: Field; cloudColor: Field;
-  /** where a point was before the piece bent. A film lies on the piece as it is now, everything else belongs to the dough */ was: Function | null;
+  /** where a point was before the piece bent. A film lies on the piece as it is now, everything else belongs to the dough */ was: Function | null; shade: number;
 }
 /** the outputs of a material kernel, in order. render/kernel.ts reads them into `struct Mat` */
 export const OUT: [keyof Look | 'bumpg' | 'sigma', Ty][] = [
   ['color', 'v3'], ['rough', 'f'], ['metal', 'f'], ['ior', 'f'], ['coat', 'f'], ['coatRough', 'f'], ['sheen', 'v3'], ['film', 'f'], ['glow', 'v3'], ['depth', 'f'], ['inside', 'v3'], ['clear', 'f'], ['sigma', 'v3'], ['bumpg', 'v3'],
 ];
-const BASE: Look = { color: '#cccccc', rough: 0.5, metal: 0, ior: 1.5, coat: 0, coatRough: 0.05, sheen: 0, sheenColor: '#ffffff', film: 0, glow: '#000000', glowPower: 0, depth: 0, inside: '#ffffff', clear: false, tint: '#ffffff', tintAt: 0.01, abbe: 0, bump: null, wet: null, wetTint: '#ffffff', wetAt: 0.01, wetOver: null, cloud: 0, cloudColor: '#ffffff', was: null };
+const BASE: Look = { color: '#cccccc', rough: 0.5, metal: 0, ior: 1.5, coat: 0, coatRough: 0.05, sheen: 0, sheenColor: '#ffffff', film: 0, glow: '#000000', glowPower: 0, depth: 0, inside: '#ffffff', clear: false, tint: '#ffffff', tintAt: 0.01, abbe: 0, bump: null, wet: null, wetTint: '#ffffff', wetAt: 0.01, wetOver: null, cloud: 0, cloudColor: '#ffffff', was: null, shade: 1 };
 
 export class MatterImpl {
   name: string; look: Look; flowing: { density: number; viscosity: number | Function } | null; docs: Doc;
@@ -31,6 +31,8 @@ export class MatterImpl {
   /** @internal */ _set(o: Partial<Look>): Matter { return guard(new MatterImpl(this.name, { ...this.look, ...o }, this.flowing, this.docs), 'a matter'); }
   /** the colour under white light: "#rrggbb", [r, g, b], or p => colour */
   color(c: Field): Matter { return this._set({ color: c }); }
+  /** the same matter, darker (below 1) or lighter: marble.shade(0.6) */
+  shade(k: number): Matter { return this._set({ shade: this.look.shade * k }); }
   /** 0 is a mirror finish, 1 is chalk */
   rough(r: Field): Matter { return this._set({ rough: unit('rough', r) }); }
   /** metal: the colour is that of its reflections */
@@ -89,11 +91,15 @@ function unit(what: string, x: Field): Field {
 
 /** the terms emitMatter leaves out of the code. This is decided from values, and a kernel's key only knows that a number
  *  is there, not that it is 0; without this in the key, brass compiled after chalk came out as chalk */
-const leftOut = (l: Look): string => (['metal', 'coat', 'film', 'depth', 'sheen', 'glowPower'] as const).filter(k => l[k] === 0).join(',') + (l.clear ? '' : ',clear') + (l.bump ? '' : ',bump') + (l.wet ? '' : ',wet') + (l.wetOver ? '' : ',over') + (l.cloud === 0 ? ',cloud' : '') + (l.was ? '' : ',was');
+const leftOut = (l: Look): string => (['metal', 'coat', 'film', 'depth', 'sheen', 'glowPower'] as const).filter(k => l[k] === 0).join(',') + (l.clear ? '' : ',clear') + (l.bump ? '' : ',bump') + (l.wet ? '' : ',wet') + (l.wetOver ? '' : ',over') + (l.cloud === 0 ? ',cloud' : '') + (l.was ? '' : ',was') + (l.shade === 1 ? ',shade' : '');
 
 function emitMatter(kb: KernelBuilder, l: Look): V[] {
   const p = kb.input('p', 'v3'), dough = l.was ? kb.apply(l.was, [{ v: p }], ['was'], 'v3') : p; kb.points.add(dough);
   const f = (key: keyof Look, ty: Ty): V => {
+    if (key === 'color' && l.shade !== 1) return kb.lane('mul', [raw(key, ty), kb.val({ host: l.shade, path: ['shade'] })]);
+    return raw(key, ty);
+  };
+  const raw = (key: keyof Look, ty: Ty): V => {
     const x = l[key];
     if (typeof x === 'function') return kb.apply(x as Function, [{ v: key === 'wet' || key === 'cloud' ? p : dough }], [key], ty);
     const v = kb.val({ host: x, path: [key] });

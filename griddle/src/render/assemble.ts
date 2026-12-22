@@ -29,6 +29,8 @@ function matText(p: Program, k: number): string {
   return once(`m${p.id}`, () => `// ${p.label}\nfn mat_ID(p: vec3f, n: vec3f, age: f32, o: u32) -> Mat {\n${p.code.lines.map(l => '  ' + l).join('\n')}\n  var m: Mat;\n${OUT.map(([key], i) => `  m.${key} = ${p.code.out[i]};`).join('\n')}\n  return m;\n}\n`).replaceAll('_ID', `_${k}`);
 }
 
+/** numbers per object, as struct Obj has them */
+export const STRIDE = 36;
 export interface Assembled {
   /** the generated functions, and the whole tracer. Equal text means the compiled pipeline is reused */
   field: string; shader: string; key: string;
@@ -43,7 +45,10 @@ export interface Assembled {
   obstacles: ShapeImpl[];
 }
 /** noise dominates the cost of a distance; plain solids are cheaper to compute than to look up */
-const worthBaking = (p: Program): boolean => p.stats.kept > 60 && /\bnoise/.test(p.after);
+/** A shape with a costly formula, or one so steep that rays would creep along it, is traced from grids (bake.ts), and the tracer's shader then does not hold that formula at all:
+ *  the size of a shader slows all of it down, also the parts that hardly ever run. Not a very large one: its grid would take
+ *  what all the others need. Area in m², of the box */
+const worthBaking = (p: Program, box: number[][], lip: number): boolean => { const [x, y, z] = box[1].map((q, i) => q - box[0][i]); return (p.stats.kept > 60 || lip > 3) && 2 * (x * y + y * z + z * x) < 0.35; };
 const GREY = matter('grey').color('#b8b4ac').rough(0.6);
 const lumOK = (x: number[]) => Math.max(...x) <= 1.0001;
 
@@ -56,7 +61,7 @@ function withCharts(slots: number[], charts: { at: number; grid: Grid }[]): Floa
   return all;
 }
 
-export function assemble(d: SceneData): Assembled {
+export function assemble(d: SceneData, baking = true): Assembled {
   const sdfs = new Map<string, { k: number; p: Program }>(), mats = new Map<string, { k: number; p: Program }>();
   const charts: { at: number; grid: Grid }[] = [], slots: number[] = [], problems: Problem[] = [];
   const programs = new Map<string, Assembled['programs'][number]>();
@@ -69,8 +74,8 @@ export function assemble(d: SceneData): Assembled {
   };
   const n = Math.min(d.solids.length, MAX_OBJECTS), targets: number[][] = [];
   if (d.solids.length > MAX_OBJECTS) problems.push({ code: 'too-many', severity: 'warning', message: `${d.solids.length} solids: only the first ${MAX_OBJECTS} are drawn` });
-  const buf = new ArrayBuffer(Math.max(1, n) * 160), F = new Float32Array(buf), W = new Uint32Array(buf);
-  const bakes = new Map<string, Assembled['bakes'][number]>();
+  const buf = new ArrayBuffer(Math.max(1, n) * STRIDE * 4), F = new Float32Array(buf), W = new Uint32Array(buf);
+  const bakes = new Map<string, Assembled['bakes'][number]>(), asked = new Set<number>(); // the shapes whose formula a ray needs
   const slotCache = new Map<string, { k: number; base: number }>();
   const matBy = new Map<MatterImpl, { inst: Instance; k: number; base: number; med: number[]; clear: boolean }>();
   const matOf = (m: MatterImpl, user: string) => {
@@ -87,9 +92,11 @@ export function assemble(d: SceneData): Assembled {
   for (let i = 0; i < n; i++) {
     const s = d.solids[i], c = s._compiled(), sk = c.sdf.program.id + Array.from(c.sdf.data).join();
     let su = slotCache.get(sk); if (!su) { su = use('shape', c.sdf, s.tag); slotCache.set(sk, su); } else programs.get('shape' + c.sdf.program.id)?.users.push(s.tag);
-    if (worthBaking(c.sdf.program)) { const e = bakes.get(sk); if (e) e.users.push(i); else bakes.set(sk, { object: i, box: s.node.box.map((q, k) => q.map(v => v + (k ? 2e-3 : -2e-3))), users: [i], key: hash(sk) }); }
-    const m = matOf(s.matter ?? GREY, s.tag), b = s.box, o = i * 40, R = s.rot, pad = 1e-4;
-    if (!Number.isFinite(c.lip) || c.lip > 6) problems.push({ code: 'steep', severity: 'warning', message: `${s.tag}: its surface can move ${Number.isFinite(c.lip) ? `${c.lip.toFixed(1)} times as fast as the point` : 'arbitrarily fast'}, so thin parts may be missed`, hint: 'lower the height or enlarge the size of the displacement' });
+    if (!baking || !worthBaking(c.sdf.program, s.node.box, c.lip)) {
+      asked.add(su.k);
+      if (!Number.isFinite(c.lip) || c.lip > 6) problems.push({ code: 'steep', severity: 'warning', message: `${s.tag}: its surface can move ${Number.isFinite(c.lip) ? `${c.lip.toFixed(1)} times as fast as the point` : 'arbitrarily fast'}, so thin parts may be missed`, hint: 'lower the height or enlarge the size of the displacement' });
+    } else { const e = bakes.get(sk); if (e) e.users.push(i); else bakes.set(sk, { object: i, box: s.node.box.map((q, k) => q.map(v => v + (k ? 2e-3 : -2e-3))), users: [i], key: hash(sk) }); }
+    const m = matOf(s.matter ?? GREY, s.tag), b = s.box, o = i * STRIDE, R = s.rot, pad = 1e-4;
     for (let r = 0; r < 3; r++) F.set([R[r], R[3 + r], R[6 + r], s.pos[r]], o + r * 4);
     F.set([b[0][0] - pad, b[0][1] - pad, b[0][2] - pad, 1 / Math.min(6, Math.max(1, c.lip))], o + 12);
     const bends = m.clear || shiny(s.matter); if (bends) targets.push([...s.center, 0.5 * Math.hypot(b[1][0] - b[0][0], b[1][1] - b[0][1], b[1][2] - b[0][2])]);
@@ -121,7 +128,7 @@ export function assemble(d: SceneData): Assembled {
 
   const S = [...sdfs.values()], M = [...mats.values()];
   const pick = (name: string, args: string, call: string, ty: string, none: string, list: { k: number }[]) => `fn ${name}(id: u32, ${args}) -> ${ty} {\n  switch id {\n${list.map(e => `    case ${e.k}u: { return ${call.replaceAll('_ID', `_${e.k}`)}; }`).join('\n')}\n    default: { return ${none}; }\n  }\n}\n`;
-  const field = NOISE_WGSL + (charts.length ? CHART_WGSL : '') + S.map(e => sdfText(e.p, e.k)).join('') + pick('sdfD', 'p: vec3f, o: u32', 'sdf_ID(p, o)', 'f32', '1e3', S);
+  const field = NOISE_WGSL + (charts.length ? CHART_WGSL : '') + S.map(e => sdfText(e.p, e.k)).join('') + pick('sdfD', 'p: vec3f, o: u32', 'sdf_ID(p, o)', 'f32', '1e3', S), byRay = pick('sdfR', 'p: vec3f, o: u32', 'sdf_ID(p, o)', 'f32', '1e3', S.filter(e => asked.has(e.k)));
   const shader = STRUCTS + /* wgsl */ `
 @group(0) @binding(0) var<uniform> U: Uni;
 @group(0) @binding(1) var<storage, read> S: array<f32>;
@@ -132,10 +139,11 @@ export function assemble(d: SceneData): Assembled {
 @group(0) @binding(6) var<storage, read_write> AON: array<vec4f>;
 @group(0) @binding(7) var liqTex: texture_3d<f32>;
 @group(0) @binding(8) var liqSmp: sampler;
-@group(0) @binding(11) var atlas: texture_3d<f32>;
+@group(0) @binding(11) var index: texture_2d<u32>;
+@group(0) @binding(19) var pool: texture_3d<f32>;
 @group(0) @binding(9) var<storage, read_write> GRID: array<atomic<u32>>;
 @group(0) @binding(10) var<storage, read_write> PHO: array<vec4f>;
-` + field + pick('sdfG', 'p: vec3f, o: u32', 'grad_ID(p, o)', 'vec3f', 'vec3f(0.0, 1.0, 0.0)', S)
+` + field + byRay + pick('sdfG', 'p: vec3f, o: u32', 'grad_ID(p, o)', 'vec3f', 'vec3f(0.0, 1.0, 0.0)', S)
     + M.map(e => matText(e.p, e.k)).join('') + `fn noMat() -> Mat { var m: Mat; return m; }\n` + pick('matAt', 'p: vec3f, n: vec3f, age: f32, o: u32', 'mat_ID(p, n, age, o)', 'Mat', 'noMat()', M)
     + `fn roughOf(i: i32) -> f32 { if (i == 1000) { return 0.0; } return bitcast<f32>(OBJ[i].fl.y); }\n` + FIELD + TRACER;
   return { field, shader, key: hash(shader), slots: withCharts(slots, charts), objects: buf, lights: L, nObjects: n, nLights: d.lights.length, targets, bakes: [...bakes.values()], programs: [...programs.values()], liquid, problems, obstacles: d.solids.slice(0, n) };

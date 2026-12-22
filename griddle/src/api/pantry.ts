@@ -130,23 +130,25 @@ const filmed = (s, f, { tint, at, milk, lip }) => {
 };
 /** what hangs from a rim where a ribbon of syrup runs off: it draws together in a funnel. If enough comes after it is a thread down to what lies below, else a tongue with a round tip; over a small gap a bridge. width in metres, rate in m³ a second */
 export const hanging = ({ at: q, centre: c, width, rate, gap, tint, tintAt }) => {
-  const m = matter("hanging syrup").clear({ ior: 1.455, tint, at: tintAt }), turn = Math.atan2(q[0] - c[0], q[2] - c[2]), w = clamp(width * 0.5, mm(2.2), mm(5.5));
-  if (gap < mm(3.2)) return shape.sphere(mm(1.5)).stretch(Math.max(1, width / mm(3)), 1 + gap / mm(3), 0.75).spin(turn).at(q[0], q[1] - gap * 0.5, q[2]).of(m);
-  const some = fract(Math.abs(q[0] * 7919 + q[2] * 3571)), runs = rate > 1.2e-8; if (!runs && (rate < 1.5e-9 || width < mm(3.5) || gap < mm(8))) return null; // too little to hang: it stays on the rim
-  const r = runs ? clamp(Math.sqrt(rate / 0.035), mm(0.8), mm(1.5)) : clamp(w * 0.5, mm(1.4), mm(2.2)), tip = r * 1.1, long = runs ? gap : Math.min(gap - mm(2), mm(9 + 11 * some)), top = w * 1.5, tall = long + top + mm(1.5);
+  const m = matter("hanging syrup").clear({ ior: 1.455, tint, at: tintAt }), turn = Math.atan2(q[0] - c[0], q[2] - c[2]), w = clamp(width * 0.46, mm(2), mm(5.5));
+  // over a small gap the ribbon goes on, as flat and as wide as it was. A narrow one is held back in the gap and does not show
+  if (gap < mm(3.2)) { if (width < mm(4.5)) return null; const h = gap + mm(4.5); return shape.field(p => { const y = clamp(p.y / (h * 0.5), -1, 1), a = w * (0.86 + 0.14 * y * y), b = mm(1.15) * (1 - 0.5 * y * y), x = Math.max(Math.abs(p.x) - a + b, 0); return 0.7 * Math.max(length([x, p.z]) - b, Math.abs(p.y) - h * 0.5); }, w * 2.2, h, mm(4)).spin(turn).at(q[0], q[1] - gap * 0.5, q[2]).of(m); }
+  const some = fract(Math.abs(q[0] * 7919 + q[2] * 3571)), runs = rate > 1.2e-8; if (!runs && (rate < 3e-9 || width < mm(3.5) || gap < mm(8))) return null; // too little to hang: it stays on the rim
+  const r = runs ? clamp(Math.sqrt(rate / 0.035), mm(0.8), mm(1.5)) : clamp(w * 0.5, mm(1.4), mm(2.2)), tip = r * 1.1, long = runs ? gap : Math.min(gap - mm(2), mm(9 + 11 * some)), top = w * 1.1, tall = long + top + mm(1.5);
   return shape.field(p => {
     const y = p.y - tall * 0.5 + top, down = Math.max(0, 0 - y), up = Math.max(0, y) / top, funnel = Math.exp(-(down / (w * 1.15)) * (down / (w * 1.15)));
-    const foot = runs ? r * 0.8 * Math.exp(-Math.max(0, y + long) / (r * 0.9)) : 0, round = Math.sqrt(Math.max(0.0004, 1 - up * up));
-    // across: as wide as the ribbon at the rim, then a column. Deep: a film on the cake above, round below
-    const a = (r * (1 + 0.05 * noise([y / mm(6), some * 90, 0.5])) + (w - r) * funnel) * round + foot, b = mix(mm(1.25) * round, r, smoothstep(0, w * 0.9, down)) + foot;
-    const column = Math.max((length([p.x / a, p.z / b]) - 1) * Math.min(a, b), 0 - y - long + (runs ? 0 - mm(1) : tip * 1.6)), end = runs ? 1 : length([p.x, y + long - tip, p.z]) - tip, h = Math.max(0, 1 - Math.abs(column - end) / (r * 1.1));
+    const foot = runs ? r * 0.4 * Math.exp(-Math.max(0, y + long) / (r * 0.9)) : 0, round = Math.sqrt(Math.max(0.0004, 1 - up * up));
+    // across: as wide as the ribbon at the rim, then a column. Deep: a film on the cake above, round below. The section is flat with
+    // round edges: an oval one is a lens, and the top of every ribbon looked like a glass marble
+    const a = (r * (1 + 0.05 * noise([y / mm(6), some * 90, 0.5])) + (w - r) * funnel) * round + foot, b = mix(mm(0.7) * round * round, r, smoothstep(0 - w * 0.2, w * 0.9, 0 - y)) + foot;
+    const flat = Math.max(a - b, 0), x = Math.abs(p.x) / Math.max(a, mm(0.1)), column = Math.max(length([Math.max(Math.abs(p.x) - flat, 0), p.z]) - b * (1 - 0.45 * x * x * smoothstep(0, mm(2), flat)) - mm(0.16) * noise([p.x / mm(4) + some * 50, y / mm(6), 1.5]) * funnel, 0 - y - long + (runs ? 0 - mm(1) : tip * 1.6)), end = runs ? 1 : length([p.x, y + long - tip, p.z]) - tip, h = Math.max(0, 1 - Math.abs(column - end) / (r * 1.1));
     return 0.7 * (Math.min(column, end) - h * h * r * 0.275);
   }, w * 2.4 + mm(3), tall, w * 2.4 + mm(3)).spin(turn).at(q[0], q[1] + top - tall * 0.5, q[2]).of(m);
 };
 /** pour syrup over a pile and let it run: it stands in the hollows, stops at an edge, drips from rim to rim and makes the puddle. drench(cakes, { on: dish, pour: [[x, z], …], volume: ml(50), butter }) gives back the dish and the cakes, wet */
 export const drench = (pile, { tint = "#d79a3c", at = mm(3.2), milk = "#f8e2b0", drops = true, report = null, ...o }) => {
   const dry = pieces(pile), all = [o.on, ...dry], done = flow(dry, o); if (report) report(done);
-  const drop = drops ? done.drips.map(d => hanging({ at: d.at, centre: all[d.from].pos, width: d.width, rate: d.rate, gap: d.at[1] - d.to, tint, tintAt: at * 2.4 })).filter(Boolean) : [];
+  const drop = drops ? done.drips.map(d => hanging({ at: d.at, centre: all[d.from].pos, width: d.width, rate: d.rate, gap: d.at[1] - d.to, tint, tintAt: at * 3.6 })).filter(Boolean) : [];
   return group([...all.map((s, i) => filmed(s, done.films[i], { tint, at, milk, lip: i ? 0 : mm(0.45) })), ...drop]);
 };
 
@@ -268,11 +270,13 @@ export const fluffyCake = asset("fluffy cake", ({ radius, thick, droop, lobes, s
     // it tore along a line that wanders near the foot: a groove above, a lip below, and rough crumb in between
     const where = y + half * (0.42 + 0.5 * noise([p.x / mm(21) + seed, 1.7, p.z / mm(21)])), open = torn * smoothstep(0.02, 0.35, noise([p.x / mm(26) + 3, seed * 1.9, p.z / mm(26)]) + 0.1);
     const tear = mm(2.7) * Math.exp(-(where * where) / (mm(0.85) * mm(0.85))) - mm(1.5) * Math.exp(-(where + mm(2.1)) * (where + mm(2.1)) / (mm(1.4) * mm(1.4))) + mm(1.1) * noise(p / mm(2.2) + seed) * (1 - smoothstep(0, mm(4), Math.abs(where)));
-    const puff = mm(1.7) * noise(p / mm(14) + seed) + mm(0.8) * noise(p / mm(6.5)) + mm(0.42) * noise(p / mm(2.6)) + mm(0.22) * noise(p / mm(1.1));
-    return d + mm(0.7) * noise(p / mm(18) + seed) + side * (open * tear - puff - 2 * few(p));
+    const puff = mm(1.7) * noise(p / mm(14) + seed) + mm(0.8) * noise(p / mm(6.5));
+    return d + mm(0.7) * noise(p / mm(18) + seed) + side * (open * tear - puff);
   }, radius * (2.3 + 0.7 * lobes), thick * 1.8 + droop * 2 + mm(3), radius * (2.3 + 0.7 * lobes));
-  if (!relief) return body.of(skin);
-  const R = crust(seed, heat, T, relief, p => 1 - smoothstep(0.86, 0.99, outline(p)), wide); return body.relief(p => R(p.x, p.z)).of(skin);
+  // the small things are relief and not body, so that syrup fills them and shines in one piece
+  const fine = p => mm(0.42) * noise(p / mm(2.6)) + mm(0.22) * noise(p / mm(1.1)) + 2 * few(p);
+  if (!relief) return body.relief(fine).of(skin);
+  const R = crust(seed, heat, T, relief, p => 1 - smoothstep(0.86, 0.99, outline(p)), wide); return body.relief(p => R(p.x, p.z) + fine(p)).of(skin);
 }, { radius: mm(70), thick: mm(14), droop: mm(1), lobes: 0.3, seed: 0, heat: 0, burnt: 0.5, torn: 1, relief: 0 });
 /** a cut piece of butter gone soft: white inside, clear yellow where it has melted, at its foot and in a film over the top */
 export const softButter = asset("soft butter", ({ w, d, h, seed }) => {

@@ -768,3 +768,142 @@ shows the simulation itself, and noise on the CPU that is twenty times faster.
 - `src/api/drench.ts` from `unroll` down, then `filmed` in `src/api/pantry.ts`.
 - `node --test test/drench.test.ts` (CPU only), `lockf -k out/gpu.lock node --test test/inspect.test.ts`.
 - `node scripts/film.ts <scene.js>` shows the maps.
+
+## Step 15: Colours as knobs, a stack in the dark, drops that are not beads, and light that went missing
+
+Three requests came while the breakfast was rendering: colours as parameters, a tall stack like a new photo, and a complaint
+about the drops. The stack needed syrup that runs down the sides of ten cakes and hangs between them. Getting there found
+faults in the film solver, in how a bent cake finds its colours, and in the renderer, where 12% of the light that enters a
+white scattering body never came out.
+
+### Prompt Context
+
+**User prompt (verbatim):** "can you make parameters be colors and not just sliders/ checkboxes? that's probably useful too."
+
+**User prompt (verbatim):** "ok, after that, let's go back to a stack like this; [Image #7]"
+
+**User prompt (verbatim):** "[Image #8] what are these drops? did you already handle them? they're quite unrealistic"
+
+**User prompt (verbatim):** "the drops just don't look realistic, do you see that?"
+
+**Assistant interpretation:** Make colours as easy to turn as numbers. Then match a photo of ten cakes on black with syrup
+running down, with hanging syrup that looks like syrup.
+
+**Inferred user intent:** The picture is judged by its weakest detail, so that detail comes first.
+
+**Commits (code):** 48e4bd1 (colour knobs, drawn film equals solved film), deec7ff (stack, film edge, dough coordinates, light)
+
+### What I did
+- `s.color` existed, but 8 of 67 scenes used it. It now takes swatches; the workbench has a hex field; every "#rrggbb" in
+  the text has a picker in front of it. 27 scenes have a colour knob. `test/knobs.test.ts`: each must change something and
+  compile nothing.
+- `clear()` on something already clear changes only what it names. `matter.shade(k)`: the same matter, darker.
+- `fluffyCake`: tall pale sides with pores and a torn line, crust where the pan was. `scene-dark` is the stack.
+- `drench` reports each ribbon that leaves a rim: where, how wide, how much a second, and what lies below. `hanging` makes a
+  bridge, a thread or a tongue of it.
+- Film edges pull themselves straight (`NOTCH` in `drench.ts`): a dry cell's resistance depends on its wet neighbours.
+- A settled piece gives its matter the point as it was before bending (`was` in `matter.ts`).
+- `walk` in `render/kernel.ts` asks once per step whether the next place is inside, and a lost walk leaves where it entered.
+
+### What worked
+- Turning a colour does not solve the film again, because it is no part of the film's key.
+- Cutting the real drops out of the photo and building them alone, in a scene that loads in two seconds.
+- Resting depth of a puddle with the new edge rule: 1.33 and 1.35 mm, theory 1.34.
+
+### What didn't work
+- The first drops: opaque pink balls on a stem. The second: a disc, because the neck was built upside down, outside its box.
+- Ribbons came out striped. I took it for waves that nothing levels on an upright side, and damped those. The stripes stayed:
+  each edge cell decided alone whether to get wet.
+- Counting any extra wet neighbour as half a notch made a resting puddle 12% too shallow, since a slanted edge is a staircase.
+- I blamed black pixels on walks that run out of steps. Measured, the noise was 0.189 before and 0.175 after. The walk was
+  wrong, but it was not what I had seen.
+- `a vector in a kernel has no .n`: the moved point had lost its normal, which broke every settled cake with a griddled skin.
+  The knob test found it, by building those scenes.
+- `.on(table)` puts a thing at the table's centre, and I had moved the table. The plate stood 8 cm too far forward.
+
+### What I learned
+- Syrup hangs in funnels, columns and tongues. A bead is what water does.
+- A white room test only covers what is put in the room. No scattering body ever was.
+
+### What was tricky to build
+- The furnace test on a steep shape still lost 3.7%. Its grooves were narrower than the 60 micrometres by which rays step off
+  a surface: the renderer's limit, not a fault of the walk. With grooves of 1 mm it loses 1.7%, of which 2% may be expected,
+  because the inner colour is capped at 0.98.
+
+### What warrants a second pair of eyes
+- `walk` with a mean path much longer than the details of the shape: a step may cross a gap without noticing.
+- `hanging` is a form fitted to a photo. Only its place, width and rate come from the solver.
+
+### What should be done in the future
+- The shader of the stack takes about 30 s to compile the first time.
+- Thumbnails of all scattering things are a little too dark now and must be made again.
+
+### Code review instructions
+- `src/api/pantry.ts`: `hanging`, `fluffyCake`. `src/render/kernel.ts`: `walk`.
+- `lockf -k out/gpu.lock node --test test/render.test.ts`, `node --test test/knobs.test.ts test/drench.test.ts`.
+
+## Step 16: Half a picture blamed on noise, a shader that was too big, and syrup that could not get away
+
+The close-up of the stack looked like pepper, and I had spent a while on its noise. The picture had hardly been sampled: my
+report divided the time by the samples I had asked for, not by those that were taken. So the question was speed. The stack now
+takes 209 ms a sample at 400×400 where it took 3094, and that is what made the pictures good, because syrup, crumb and light
+could at last be judged. On the way, tests and pictures found four faults in the light and in the film.
+
+### Prompt Context
+**User prompt (verbatim):** see Step 15 ("the drops just don't look realistic, do you see that?"); this step continues it.
+
+**Assistant interpretation:** Get the stack in the dark as close to the photo as possible, drops first.
+
+**Inferred user intent:** A picture that can be taken for a photo, and an engine that stays clean and fast while getting there.
+
+### What I did
+- `scripts/render.ts` reports the samples that were taken, and the first run (the driver's compile) on its own.
+- `render/bake.ts` is new. A costly shape is sampled into blocks of 9×9×9 along its surface only (0.40 mm for the stack, 92,000
+  blocks, 145 MB, under a second). Empty cells know their side and how far the next block is.
+- Rays ask costly shapes by their blocks alone. The tracer's shader no longer holds their formula, only colour and normal do.
+- `solids` in `kernel.ts` is one loop for all objects, nearest box first; shadow rays stop at the first thing that is not clear.
+- Even random numbers (Sobol, Owen-scrambled) for pixel, lens, lamps and the first two bounces.
+- The first two clear surfaces are asked for their mirror image more often, with less weight: a window in syrup was grain.
+- `fluffyCake`: small crumb is `relief`, so the film fills it and shines in one piece. `hanging`: flat section with round edges.
+- `drench`: exact amounts at the change of a pouring interval; deep syrup moves by its real depth, in small steps of its own.
+
+### Why
+- Counting showed 466 runs of the crumb's formula per pixel, 4800 in the worst. With 54 left the time only halved. With the
+  formula taken out of the shader altogether it fell to a third: the size of a shader costs, also where it does not run.
+
+### What worked
+- What-if copies of `src/` (no formula, no material, no normals), each timed: they said what would pay before I built it.
+- Walking along one ray and printing what every level says. It ended two wrong guesses in one minute.
+
+### What didn't work
+- Making all rays of a group share one loop did nothing by itself (1335 → 1201 ms). I had been sure of it.
+- A coarse grid with one number for its steepness. A jump somewhere in a cake made that number 22.7, steps became 22 times too
+  short, rays ran out of them and flew through the cake: black spikes. I first blamed missing cells, then their sign.
+- `steep is off by -3.1%` in the white room. I blamed rays that start inside, then missed cells, then the cap on the inner
+  colour (0.2%). It was the shine: a scattering body took off the mirror share of the surface as a whole, a matt one facet by
+  facet. At grazing angles that is far too much. Off by 0.4% now, and the test's limit is 1% instead of 3%.
+- The syrup stood in a jagged mountain against the butter: the solver treats film deeper than 0.9 mm as 0.9 mm deep, to keep
+  its steps long. With the real depth for everything it took 97,405 steps and 27.5 s; with small steps for the deep cells only
+  13.5 s for ten cakes.
+- `0.00003007081760568525`: 0.24% syrup too much. A step that crossed from one pouring interval into the next counted whole.
+
+### What I learned
+- Check the number of samples before looking for a cause of noise.
+- Distance in empty space is geometry. It needs no bound on a slope, and cannot be spoilt by one.
+
+### What was tricky to build
+- Rays that leave a sampled surface were pushed off along the exact normal and may still be a hair inside. They get ten steps
+  to come out before they count as buried (`HAIR`).
+
+### What warrants a second pair of eyes
+- `near()` in empty cells next to a block steps a quarter of a cell. Something thinner than 0.8 mm between two of the 27 places
+  could be missed.
+- Shapes with a box of more than 0.35 m² keep their formula, and the shader then holds it.
+
+### What should be done in the future
+- The film takes 13.5 s for ten cakes. Its cells could be solved on the GPU.
+- Thumbnails must be made again: scattering things are brighter at their edges.
+
+### Code review instructions
+- `src/render/bake.ts` from the top; `near` and `solids` in `src/render/kernel.ts`; `sink` in `src/api/drench.ts`.
+- `lockf -k out/gpu.lock node --test test/render.test.ts`, `node --test test/drench.test.ts`.

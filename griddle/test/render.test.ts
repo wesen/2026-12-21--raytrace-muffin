@@ -31,7 +31,7 @@ test('a white body that light wanders in gives it all back, also when its shape 
     const px = await shot(`s.put("ball", shape.sphere(cm(5))${extra}.of(matter("w").color("#ffffff").rough(1).ior(1.0001)${depth ? `.scatter({ depth: mm(${depth}), tint: "#ffffff" })` : ""})); s.sky({ top: "#ffffff", horizon: "#ffffff", ground: "#ffffff", power: 1 }); s.look({ exposure: 1, bounces: 40, caustics: "path" }); s.camera(c => c.lens(mm(50), 16).at(0, 0, cm(40)).look([0, 0, 0]).focus([0, 0, 0]));`, 128);
     const d = mean(px, (x, y) => Math.hypot(x - 48, y - 32) < 15)[1] - 1; t.diagnostic(`${what}, ${depth} mm: ${(d * 100).toFixed(2)}% off`); off.push([what, d]);
   }
-  for (const [what, d] of off) assert.ok(d < 0.002 && d > -0.03, `${what} is off by ${(d * 100).toFixed(1)}%`);
+  for (const [what, d] of off) assert.ok(d < 0.002 && d > -0.01, `${what} is off by ${(d * 100).toFixed(1)}%`);
 });
 const LOW = '.at(cm(35), cm(14), cm(32)).look([cm(2), cm(1), cm(1)])'; // over a varnished table, looking along it: the varnish mirrors the lamp seen through the glass
 for (const [what, body, floor = 'rough(1)', eye = '.at(0, cm(40), cm(14)).look([0, 0, 0]).focus([0, 0, 0])'] of [
@@ -67,4 +67,14 @@ test('a coat looks the same however often it is asked', async t => {
     const on = (x: number, y: number) => Math.hypot(x - 48, y - 32) < 15, a = mean(await shot(at(0.249), 512), on), b = mean(await shot(at(0.251), 512, 2), on), d = pct(a, b);
     t.diagnostic(`${what}: ${show(d)}`); assert.ok(d.every(x => Math.abs(x) < 0.01), show(d));
   }
+});
+test('a shape traced from its samples stands where its formula says, also when that jumps somewhere', async t => {
+  // the jump is 2 cm above the surface. It once made every step so short that rays gave up and flew through the thing
+  const src = `import { scene, shape, matter, light, noise, length, mm, cm } from "griddle"; import { fluffyCake } from "griddle/pantry"; export default scene("t", s => {
+    s.put("cake", fluffyCake({ radius: mm(60), thick: mm(14), seed: 3, torn: 1 }).at(0, mm(10), 0));
+    s.put("lump", shape.field(p => 0.6 * (length(p) - mm(18) + mm(2) * noise(p / mm(5)) + mm(0.7) * noise(p / mm(2)) + (p.y > mm(30) ? mm(40) : 0)), mm(90), mm(90), mm(90)).at(mm(70), mm(30), 0).of(matter("w").color("#cccccc")));
+    s.camera(c => c.lens(mm(50), 16).at(0, cm(12), cm(40)).look([mm(20), mm(15), 0]).focus([mm(20), mm(15), 0])); });`;
+  const at = async (baking: boolean) => { const e = await nodeEngine(); e.baking = baking; e.resize(240, 160); await e.load(load('t', src).build({})); e.restart(); e.sample(1); await e.idle(); const f = await e.read('aoa'); return Array.from({ length: 240 * 160 }, (_, i) => f[i * 4 + 3]); };
+  const [a, b] = [await at(true), await at(false)], hit = b.filter(x => x < 1).length, off = a.map((x, i) => Math.abs(x - b[i])), far = off.filter(x => x > 0.004).length, mid = off.filter((_, i) => b[i] < 1).sort((p, q) => p - q)[hit >> 1];
+  t.diagnostic(`${hit} pixels see something; half are off by less than ${(mid * 1e3).toFixed(3)} mm, ${far} by more than 4 mm`); assert.ok(hit > 4000); assert.ok(mid < 1e-4, String(mid)); assert.ok(far < hit * 0.004, `${far} of ${hit}`);
 });
