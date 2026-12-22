@@ -915,6 +915,67 @@ One practical rule: always advance with `Engine.reach`, never
 with a single long `seek`. Queueing 80 frames at once looks like
 a hang to the driver, which then takes the GPU away.
 
+To see what a liquid does without tracing light, use
+`scripts/inspect.ts`. It draws particles, cells or the surface,
+coloured by speed, distance or age. The workbench has the same
+view.
+
+## Syrup as a film
+
+File: `src/api/drench.ts`.
+
+The particle solver works with cells of about 2 mm. Syrup on a
+pancake is half a millimetre deep, so it would be a quarter of a
+cell. `drench` therefore solves a different problem. A thin film
+has only one unknown at each place, its depth `h`:
+
+```
+flow = h^3 / (3 * viscosity)
+       * slope of (weight * height - tension * curvature)
+```
+
+The cube matters most. Twice the depth flows eight times as
+much, which is why syrup runs in ribbons and thin places hardly
+move at all.
+
+```
+ pour --> top cake --> its rim --> next cake --> ... --> dish
+          a flat map   what runs   a flat map
+          of its       off falls
+          surface      down
+```
+
+1. `unroll` makes a flat map of each piece, with the side of the
+   cake laid out around its top. A cell is open, covered by
+   another piece, or the edge that syrup drips from.
+2. `solve` goes from the top piece to the dish. On each map, depth
+   moves from cell to cell, so that none is made or lost.
+3. What reaches an edge becomes a source for the piece below. It
+   is also noted as a **drip**, with its place, width and rate.
+4. `draw` lets surface tension smooth the film at the end.
+5. The depths become a **chart**, a small grid that a kernel can
+   read. `filmed` in `pantry.ts` adds it to the cake's shape and
+   colour. `hanging` builds a funnel, a thread or a tongue for
+   each drip.
+
+The drips' shapes and the dome of syrup where a stream lands are
+modelled by hand. Everything else about the film is solved.
+
+Three things to know before you change it:
+
+- **`cap`.** The deepest cell sets the time step for all, by the
+  cube of its depth. So the main step treats what is deeper than
+  0.9 mm as 0.9 mm deep, and `sink` and `spill` move the rest in
+  small steps of their own. Without them syrup stood 16 mm deep
+  on a side where theory says 1.1 mm.
+- **Pockets.** A few open cells between covered ones have no way
+  out. `unroll` closes them. A single drop in one of them once
+  stood 14 cm high.
+- **The tests compare with theory** (`test/drench.test.ts`): a
+  spreading puddle, a puddle at rest, a film running down a side.
+  Run them after every change. They take half a minute and need
+  no GPU.
+
 ## Gravity for soft things
 
 File: `src/api/settle.ts`.
@@ -981,6 +1042,9 @@ compare with something known.
 | `matter.test.ts` | the same kernel, compiled alone |
 | `settle.test.ts` | statics and plate theory |
 | `liquid*.test.ts` | known flows |
+| `drench.test.ts` | theory of thin films |
+| `chart.test.ts`, `inspect.test.ts` | the same thing, computed on the CPU |
+| `knobs.test.ts` | nothing: it checks that turning a knob compiles nothing |
 | `sweep.test.ts` | an interpreter of the sweep IR |
 
 The best example is the **white room**. Put an object that
@@ -991,10 +1055,11 @@ a glow. Measured:
 
 | Object | Off by |
 | --- | --- |
-| Matt | 0.00% |
-| Metal, all roughnesses | at most 0.21% |
-| Glass ball | 0.00% |
-| Glass box, tank | at most 0.05% |
+| Matt | 0.04% |
+| Metal, all roughnesses | at most 0.22% |
+| Glass ball | 0.05% |
+| Glass box, tank | at most 0.07% |
+| Something light enters | at most 0.44% |
 
 The second good example is **two ways to the same answer**. Path
 tracing without a photon map is slow but simple. With 1,536
@@ -1133,12 +1198,13 @@ with rules, passes and the history of each value.
 
 ## Known faults
 
-- Films of syrup thinner than a simulation cell come out lumpy,
-  with holes. A smoother surface is being worked on.
+- In the particle solver, films thinner than a cell come out
+  lumpy, with holes. Use `drench` for syrup on food.
+- `drench` takes about 16 s for a stack of ten cakes.
 - In the test with a coat on something light enters, two ways of
-  sampling differ by 0.95% in blue. The limit is 1%.
+  sampling differ by 0.73% in blue. The limit is 1%.
 - In the brightest twentieth of the picture of a colour-splitting
-  ball, the photon map is about 2% low in blue.
+  ball, the photon map is about 0.7% low in blue.
 - Small lamps mirrored in a varnished table far out of focus
   leave golden speckles, which need many samples to go away.
 - `scene-breakfast` needs 150 to 250 ms per sample at 960 x 540.
@@ -1191,7 +1257,9 @@ Paths in this table are below `griddle/src/`.
 
 Scripts, all in `griddle/scripts/`:
 
-- `render.ts` draws one scene to a file.
+- `render.ts` draws one scene to a file. `hero.ts` renders for
+  long and takes turns on the GPU by itself.
+- `inspect.ts` shows what a liquid does, without tracing light.
 - `presets.ts <regex>` draws presets and their thumbnails.
   `--check` only builds them.
 - `stages.ts` times the parts of a render.

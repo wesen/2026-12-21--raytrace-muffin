@@ -2,7 +2,7 @@
 import { scene, shape, matter, light, group, smoothstep, noise, fract, length, mm, cm, ml, watt } from "griddle";
 import { fluffyCake, butterMatter, marble, settle, drench } from "griddle/pantry";
 export default scene("stack in the dark", s => {
-  const n = s.count("cakes", { min: 2, max: 12, value: 10 }), much = s.range("syrup", { min: 5, max: 80, value: 42, unit: "ml" });
+  const n = s.count("cakes", { min: 2, max: 12, value: 10 }), much = s.range("syrup", { min: 5, max: 80, value: 37, unit: "ml" });
   const amber = s.color("syrup colour", "#e0922a", { swatches: ["#b5651d", "#7a2e12", "#c2203a"] }), wall = s.color("wall", "#1d141c", { swatches: ["#0a74cf", "#e8b7c0", "#d8d4cc"] });
   s.put("table", shape.box(cm(140), cm(3), cm(64), mm(3)).at(0, cm(-1.5), cm(17)).of(marble.shade(0.54)));
   const dish = shape.lathe([[0, mm(3)], [mm(92), mm(3)], [mm(108), mm(6)], [mm(116), mm(17)]], mm(4.4)).of(matter("white glaze").color("#c2c4c9").rough(0.35).coat({ weight: 1, rough: 0.06 })).on(s.table, 0, cm(-17));

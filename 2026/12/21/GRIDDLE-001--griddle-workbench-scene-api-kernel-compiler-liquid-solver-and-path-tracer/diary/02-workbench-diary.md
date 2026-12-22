@@ -950,3 +950,35 @@ in two places, and both faults had been there all along.
 
 ### Code review instructions
 - `draw`, `spill`, `sink` and the pockets at the end of `unroll` in `src/api/drench.ts`; `node --test test/drench.test.ts`.
+
+## Step 18: Cakes that broke
+
+The largest difference that was left to the photo were the sides of the cakes. Enlarged next to each other it was plain that mine
+looked like plaster. Three changes to `fluffyCake`, tried on three dry cakes that render in 12 seconds, brought more than all the
+work on light before.
+
+### Prompt Context
+**User prompt (verbatim):** "where are we at now?"
+
+**Assistant interpretation:** A status, in plain words, and then go on.
+
+**Inferred user intent:** To know what works, what does not and what comes next.
+
+### What I did
+- `fluffyCake` (`src/api/pantry.ts`): pores are flat dents in clusters, in the crumb's own colour; fine lumps halved, large folds
+  stronger; hollows where a piece broke out, with rough crumb inside; a ragged foot with thin crust.
+- Ran all GPU tests one file at a time, taking turns with a long render: 75 pass, none fails.
+- Brought the guide up to date: sampling along the surface, syrup as a film, measured numbers, known faults.
+
+### What didn't work
+- `basic-bumpy.scene.js Cannot read properties of null (reading '_compiled')`: I reported this preset as broken. It was my check
+  script, which asked a floor without a matter for its matter. All 68 presets build.
+- The first new sides were too smooth, with hardly a pore.
+
+### What I learned
+- Put a crop of the photo and a crop of the render next to each other at the same size, early. I had looked at whole pictures
+  for hours and not seen the orange dots.
+
+### What warrants a second pair of eyes
+- Hollows make the shape steeper. The samples follow it (`render.test.ts` compares both on a cake), but `settle` and `unroll`
+  see it only as finely as their own grids.

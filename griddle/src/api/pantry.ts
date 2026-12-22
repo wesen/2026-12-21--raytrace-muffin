@@ -244,7 +244,8 @@ export const griddleCake = asset("griddle cake", ({ radius, thick, droop, crease
 /** a thick, fluffy cake to be seen from the side: a pale crumb with a few pores, torn into layers near its foot, between two browned faces. burnt darkens the rims, torn 0 leaves the side whole */
 export const fluffyCake = asset("fluffy cake", ({ radius, thick, droop, lobes, seed, heat, burnt, torn, relief }) => {
   const outline = poured(radius, lobes, seed), wide = radius * 2.35, T = browning(seed, wide);
-  const few = p => mm(8) * pore(p / mm(8), seed, 0.3) + mm(3.6) * pore(p / mm(3.6) + 0.3, seed + 5, 0.4) + mm(1.7) * pore(p / mm(1.7) + 0.6, seed + 9, 0.5);
+  // pores are flat dents that come in clusters
+  const few = p => { const q = [p.x, p.y * 1.7, p.z], some = smoothstep(-0.3, 0.2, noise(p / mm(15) + seed * 1.3)); return some * (mm(7) * pore(q / mm(7), seed, 0.5) + mm(3.4) * pore(q / mm(3.4) + 0.3, seed + 5, 0.75)) + mm(1.6) * pore(q / mm(1.6) + 0.6, seed + 9, 0.7); };
   // height above the middle of the cake, and half its thickness there. Matter asks too: crust is what lay on the pan
   const tall = p => {
     const wob = noise([p.x / mm(38) + seed * 3.7, seed * 1.3, p.z / mm(38)]), u = clamp(outline(p), 0, 1.2);
@@ -254,7 +255,7 @@ export const fluffyCake = asset("fluffy cake", ({ radius, thick, droop, lobes, s
   const hot = p => T(p.x, p.z) * 0.6 + heat + burnt * smoothstep(0.82, 1, outline(p)) * (0.55 + 0.9 * noise(p.xzx / mm(24) + seed)) + 0.13 * noise(p / mm(1.1)) + 0.08 * noise(p / mm(0.5));
   const skin = matter("fluffy crumb").color(p => {
     const up = face(p), t = hot(p), hole = smoothstep(0, mm(0.5), -few(p));
-    const crumb = mix(mix(rgb("#f7e6bd"), rgb("#e6c184"), clamp(0.4 + 0.8 * fbm(p, { size: mm(9), octaves: 3 }) + 0.25 * noise(p / mm(0.7)), 0, 1)), rgb("#bf8438"), 0.75 * hole);
+    const crumb = mix(mix(rgb("#f7e6bd"), rgb("#e6c184"), clamp(0.4 + 0.8 * fbm(p, { size: mm(9), octaves: 3 }) + 0.25 * noise(p / mm(0.7)), 0, 1)), rgb("#d0a25c"), 0.65 * hole);
     const gold = mix(rgb("#efc877"), rgb("#d98a2a"), smoothstep(-0.4, -0.05, t)), rust = mix(gold, rgb("#97401a"), smoothstep(-0.12, 0.18, t));
     const dark = mix(rust, rgb("#34110a"), smoothstep(0.2, 0.75, t));
     // between crumb and crust lies a line of gold
@@ -270,11 +271,16 @@ export const fluffyCake = asset("fluffy cake", ({ radius, thick, droop, lobes, s
     // it tore along a line that wanders near the foot: a groove above, a lip below, and rough crumb in between
     const where = y + half * (0.42 + 0.5 * noise([p.x / mm(21) + seed, 1.7, p.z / mm(21)])), open = torn * smoothstep(0.02, 0.35, noise([p.x / mm(26) + 3, seed * 1.9, p.z / mm(26)]) + 0.1);
     const tear = mm(2.7) * Math.exp(-(where * where) / (mm(0.85) * mm(0.85))) - mm(1.5) * Math.exp(-(where + mm(2.1)) * (where + mm(2.1)) / (mm(1.4) * mm(1.4))) + mm(1.1) * noise(p / mm(2.2) + seed) * (1 - smoothstep(0, mm(4), Math.abs(where)));
-    const puff = mm(1.7) * noise(p / mm(14) + seed) + mm(0.8) * noise(p / mm(6.5));
-    return d + mm(0.7) * noise(p / mm(18) + seed) + side * (open * tear - puff);
+    // in a few places a piece broke out of the side: a hollow with rough crumb in it, under a crust that stayed
+    const v = y / half, broke = torn * smoothstep(0, 0.28, noise([p.x / mm(27) + seed * 1.7, seed * 2.3, p.z / mm(27)])), within = smoothstep(-0.98, -0.6, v + 0.5 * noise([p.x / mm(8), seed, p.z / mm(8)])) * (1 - smoothstep(0.1, 0.72, v + 0.7 * noise([p.x / mm(11), seed + 4, p.z / mm(11)])));
+    const hollow = broke * within * (mm(5) + mm(3) * noise(p / mm(6) + seed) + mm(1.3) * noise(p / mm(2.4) + 7)) * smoothstep(mm(-9), mm(-2), qx - qy);
+    // the foot is ragged: thin crust that hangs over in one place and is gone in the next
+    const foot = Math.exp(-(v + 0.86) * (v + 0.86) / 0.03) * (mm(3) * noise([p.x / mm(6) + seed, 5.5, p.z / mm(6)]) + mm(1.1) * noise(p / mm(2.1)));
+    const puff = mm(2.6) * noise([p.x, p.y * 1.3, p.z] / mm(17) + seed) + mm(0.7) * noise(p / mm(7.5));
+    return d + mm(0.7) * noise(p / mm(18) + seed) + side * (open * tear * (1 - within * broke) - puff - foot) + hollow;
   }, radius * (2.3 + 0.7 * lobes), thick * 1.8 + droop * 2 + mm(3), radius * (2.3 + 0.7 * lobes));
   // the small things are relief and not body, so that syrup fills them and shines in one piece
-  const fine = p => mm(0.42) * noise(p / mm(2.6)) + mm(0.22) * noise(p / mm(1.1)) + 2 * few(p);
+  const fine = p => mm(0.2) * noise(p / mm(3)) + mm(0.17) * noise(p / mm(1.2)) + 2.4 * few(p);
   if (!relief) return body.relief(fine).of(skin);
   const R = crust(seed, heat, T, relief, p => 1 - smoothstep(0.86, 0.99, outline(p)), wide); return body.relief(p => R(p.x, p.z) + fine(p)).of(skin);
 }, { radius: mm(70), thick: mm(14), droop: mm(1), lobes: 0.3, seed: 0, heat: 0, burnt: 0.5, torn: 1, relief: 0 });
