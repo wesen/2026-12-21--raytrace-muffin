@@ -1,3 +1,30 @@
-topics: []
-docTypes: []
-intent: []
+topics:
+    - slug: griddle
+      description: Griddle scene, fluid and render API
+    - slug: raytracing
+      description: Path tracing and materials
+    - slug: fluid-simulation
+      description: Liquid and gas solvers
+    - slug: compiler
+      description: Kernel extraction and code generation
+    - slug: workbench
+      description: Interactive browser workbench
+docTypes:
+    - slug: design-doc
+      description: Design document
+    - slug: reference
+      description: Reference
+    - slug: diary
+      description: Work diary
+intent:
+    - slug: long-term
+      description: Kept as reference
+    - slug: short-term
+      description: Working note
+status:
+    - slug: active
+      description: In progress
+    - slug: review
+      description: Ready for review
+    - slug: complete
+      description: Done

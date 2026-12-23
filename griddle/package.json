@@ -1,0 +1,33 @@
+{
+  "name": "griddle",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Griddle workbench: JS lambdas compiled to WGSL, a small liquid solver, a path tracer",
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "build": "node scripts/build.mjs",
+    "serve": "node scripts/build.mjs --serve",
+    "render": "node scripts/render.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "dependencies": {
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/lint": "^6.9.8",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
+    "@go-go-golems/compiler-toolkit": "^0.2.0",
+    "acorn": "^8.19.2",
+    "codemirror": "^6.0.2",
+    "preact": "^11.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@webgpu/types": "^0.1.74",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2",
+    "webgpu": "^0.6.2"
+  }
+}

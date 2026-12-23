@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Griddle log</title>
+<style>
+  :root { color-scheme: dark; --bg: #161514; --ink: #f0eae1; --mid: #b3a99d; --dim: #978c80; --line: #312d2a; --accent: #eab55c; }
+  * { box-sizing: border-box; } body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 0 20px 96px; }
+  header { padding: 40px 0 20px; } h1 { font-size: 26px; line-height: 1.2; letter-spacing: -0.015em; margin: 0; }
+  #now { margin: 8px 0 0; color: var(--mid); min-height: 1.55em; } #now b { color: var(--accent); font-weight: 600; }
+  nav { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 1; }
+  nav button { background: none; border: 0; padding: 4px 0; font: inherit; font-size: 14px; color: var(--mid); cursor: pointer; } nav button:hover { color: var(--ink); } nav button[aria-pressed="true"] { color: var(--accent); }
+  article { padding: 40px 0 0; } article h2 { font-size: 20px; line-height: 1.3; letter-spacing: -0.01em; margin: 16px 0 4px; }
+  .pic { display: block; width: 100%; padding: 0; border: 0; background: #0f0e0e; cursor: zoom-in; border-radius: 4px; overflow: hidden; } .pic img { display: block; width: 100%; height: auto; max-height: 92vh; object-fit: contain; }
+  article p { margin: 0 0 10px; max-width: 68ch; color: #d9d1c6; } .facts { color: var(--dim); font-size: 14px; font-variant-numeric: tabular-nums; } .facts span::before { content: ", "; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; } .empty { color: var(--mid); padding: 40px 0; }
+  dialog { border: 0; padding: 0; background: none; max-width: 100vw; max-height: 100vh; } dialog::backdrop { background: rgb(8 7 7 / 0.93); } dialog img { display: block; max-width: 98vw; max-height: 96vh; cursor: zoom-out; }
+  @media (max-width: 640px) {
+    main { padding: 0 16px 72px; } header { padding: 28px 0 16px; } article { padding-top: 28px; } #feed article:first-child { padding-top: 20px; }
+    nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 12px 16px; } nav button { flex: none; }
+    dialog { overflow: auto; } dialog img { max-width: none; max-height: none; height: 80vh; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Griddle log</h1><p id="now" role="status"></p></header>
+  <nav id="tags" aria-label="Filter by tag"></nav>
+  <div id="feed"><p class="empty">Loading the log.</p></div>
+</main>
+<dialog id="big"><img alt=""></dialog>
+<script>
+(async () => {
+  const $ = id => document.getElementById(id), el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+  let posts = [], tag = '';
+  const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }); };
+  const big = $('big'); big.onclick = () => big.close();
+  const show = p => { const i = big.querySelector('img'); i.onload = () => { big.scrollLeft = (big.scrollWidth - big.clientWidth) / 2; }; i.src = '/_blob/' + p.image; i.alt = p.title; big.showModal(); };
+  const cards = new Map(); // a card is made once, so that a new post does not reload the pictures already on the page
+  const card = p => {
+    const key = p.id + JSON.stringify(p); if (cards.has(key)) return cards.get(key); const a = el('article'); cards.set(key, a);
+    if (p.image) { const i = el('img', { src: '/_blob/' + p.image, alt: p.title, loading: 'lazy' }); if (p.w && p.h) { i.width = p.w; i.height = p.h; } const b = el('button', { className: 'pic', title: 'Enlarge' }, i); b.onclick = () => show(p); a.append(b); }
+    a.append(el('h2', { textContent: p.title })); for (const t of (p.note || '').split(/\n+/)) if (t.trim()) a.append(el('p', { textContent: t }));
+    a.append(el('div', { className: 'facts' }, el('time', { textContent: ago(p.at), dateTime: new Date(p.at).toISOString(), title: new Date(p.at).toLocaleString() }), ...(p.facts || []).map(f => el('span', { textContent: f })))); return a;
+  };
+  const draw = () => {
+    const tags = [...new Set(posts.flatMap(p => p.tags || []))].sort();
+    $('tags').replaceChildren(...['', ...tags].map(t => { const b = el('button', { textContent: t || `Everything (${posts.length})` }); b.setAttribute('aria-pressed', t === tag); b.onclick = () => { tag = t; draw(); }; return b; }));
+    const seen = posts.filter(p => !tag || (p.tags || []).includes(tag)); $('feed').replaceChildren(...(seen.length ? seen.map(card) : [el('p', { className: 'empty', textContent: 'Nothing posted yet. New renders appear here by themselves.' })]));
+  };
+  const db = await claude.use('db'); if (!db) { $('feed').replaceChildren(el('p', { className: 'empty', textContent: 'Sign in to read this log.' })); return; }
+  db.collection('posts').orderBy('at', 'desc').limit(200).onSnapshot(s => { posts = s.docs.map(d => ({ id: d.id, ...d.data() })); draw(); });
+  db.doc('meta/info').onSnapshot(d => { const m = d.data() || {}; $('now').replaceChildren(...(m.now ? [el('b', { textContent: 'Now: ' }), m.now] : [])); });
+  setInterval(() => document.querySelectorAll('time').forEach(t => { t.textContent = ago(Date.parse(t.dateTime)); }), 30000);
+})();
+</script>
+</body>
+</html>
